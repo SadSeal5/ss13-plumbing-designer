@@ -21,6 +21,7 @@ Or download `plumbing_designer.html` and open it in a browser. It is a single fi
 | `sheet.json` | Buffer ratios for pure chemicals, from Frankie's /TG/ FermiChem Cheat Sheet by Zealous Zeke |
 | `engine.js` | Simulates synthesizers, reaction chambers, ducts, gates and the reactions themselves |
 | `optimize.js` | Searches the best chamber settings for every chemical and writes `recipes.json` (a few minutes, uses most CPU cores) |
+| `layers.js` | Places a factory on tiles with several duct layers |
 | `solver.js` | Chooses recipes, wires the chambers together, places everything on tiles and simulates the finished layout |
 | `page.html`, `build.js` | The page, and the script that packs everything into `plumbing_designer.html` |
 | `test.js` | Designs a factory for every chemical and many combinations and fails if a pure one does not come out pure |
@@ -49,6 +50,32 @@ catalyst. More catalysts are therefore faster, but every one is another button t
 setting and also stores the one with the fewest catalysts (`plain`). Designs use that one, unless
 "Use catalysts for speed" is turned on.
 
+## Layers
+
+"Use layers for smaller designs" (off by default) lets ducts run under machines. The rules come from `ducting_layer_check()` and
+the plumbing components:
+
+- Two machines never share a tile. A duct may lie under a machine that does not use the duct's layer.
+- All connections of a machine are on one layer, so everything that hangs together through chambers has the same layer. Factories
+  that share nothing get a layer each and are pushed into each other.
+- A reaction chamber also blocks layer 2 and 4, the layers of its acid and base ports, and no duct of those layers may touch them.
+- A layer manifold connects all layers. Behind a chamber that makes an ingredient it cuts that part loose, so that its ducts can run
+  under the rest. It takes a tile itself, so designs with and without manifolds are compared.
+
+`layers.js` builds a layout piece by piece and then keeps tearing a part of it down and building it up again. Then it picks smaller
+rectangles and tries to fit everything into one of them. Afterwards it moves everything it can back to layer 3, the default. The solver reads the finished layout back by the same rules before simulating it.
+
+## Blood
+
+Synthflesh needs blood, which no synthesizer makes. The factory multiplies it: with some blood present, unstable mutagen turns into
+the same amount of blood (`/datum/chemical_reaction/mix_virus/mix_virus_2`). One chamber makes the mutagen, the next one keeps 5u blood
+as a catalyst and hands on the rest. That blood is poured into an input gate once, before the synthesizers start.
+
+- The two chambers stay separate in front of other chambers. In a shared one the last bit of mutagen of every batch comes out unchanged,
+  and nobody downstream takes it, so it would clog the ducts.
+- Nothing else is connected to the ducts of the blood chamber's inputs, so no other chamber can take the first blood.
+- Use blood without a disease, the reaction also evolves the viruses in it.
+
 ## After changing chemistry or plumbing code
 
 ```
@@ -58,6 +85,7 @@ node test.js
 node test.js single:gate
 node test.js single:press
 node test.js single:tank
+LAYERS=1 node test.js        # and the same with single:gate, single:press and single:tank
 node build.js
 ```
 
@@ -72,6 +100,8 @@ The synthesizers were switched on in random order over 30 seconds.
 
 - 51 designs with 1 to 8 chemicals, with gate, tank and press (and 62 with catalysts for speed): all delivered, and the mixtures looked at had exactly the asked
   ratio. One Aiuri outlet also held 1.4% of its ingredients.
+- 58 designs with ducts on several layers, and 48 designs that make Synthflesh or blood, with and without layers: the game's own
+  placing and wrench checks accepted every part, and all of them delivered. The blood was poured in once.
 - In the first minutes the purity of a long mixture can be lower (90% was the worst), until the first poor batch is used up.
 
 ## Known problems

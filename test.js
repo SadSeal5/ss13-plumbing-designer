@@ -3,12 +3,20 @@
  * node test.js [names, comma separated]          separate outlets
  * node test.js single:gate [names, comma separated]   one outlet: gate, tank or press
  * QUICK=1 tests with catalysts for speed, like the checkbox on the page
+ * LAYERS=1 tests with ducts on several layers, like the other checkbox
  * JOBS=3 limits the number of processes, to run several of these side by side
  */
 const os = require('os'), { fork } = require('child_process');
 const { Solver } = require('./solver.js'), { Engine } = require('./engine.js');
 const data = require('./data.json'), recipes = require('./recipes.json'), R = data.reagents;
 Solver.load(data, recipes);
+/* the placing rules of the game once more, written apart from the solver: ducting_layer_check() for every pair on a tile */
+function overlap(f) {
+	const bits = i => i.kind === 'bridge' ? 31 : 1 << (i.layer || 3) - 1 | (i.kind === 'chamber' || i.kind === 'dose' ? 10 : 0), at = {};
+	for (const i of f.layout.items) (at[i.x + ',' + i.y] = at[i.x + ',' + i.y] || []).push(i);
+	for (const k in at) for (const a of at[k]) for (const b of at[k]) if (a !== b && ((a.kind !== 'duct' && b.kind !== 'duct') || bits(a) & bits(b))) return `overlap at ${k}`;
+	return '';
+}
 /* the mixture has to come out in the asked ratio, from as few outlets as the game allows */
 function mixtureOk(f, t, sink) {
 	if (!f.mix) return '';
@@ -31,8 +39,8 @@ function mixtureOk(f, t, sink) {
 if (process.send) process.on('message', ({ t, single }) => {
 	let out;
 	try {
-		const d = Solver.design(t, { ms: 2500, quick: !!process.env.QUICK, ...(single ? { single: true, sink: single } : {}) });
-		out = d.error ? { error: d.error } : { ok: d.compact.ok, ms: d.ms, bad: [d.compact, d.balanced, d.fast].map(f => `${f.layout.w}x${f.layout.h} ${f.rate.toFixed(0)}/m`), wrong: [...new Set([d.compact, d.balanced, d.fast])].map(f => single ? mixtureOk(f, t, single) : Engine.simulate(f.factory, 3600, 3300).sinks.some(s => !(s.rate > 0)) ? 'stops within an hour' : '').find(Boolean) || '', purity: d.compact.purity, clean: d.compact.clean, haz: d.compact.hazards, order: d.compact.layout.area <= d.fast.layout.area && d.fast.rate >= d.compact.rate - 0.01 };
+		const d = Solver.design(t, { ms: 2500, quick: !!process.env.QUICK, layers: !!process.env.LAYERS, ...(single ? { single: true, sink: single } : {}) });
+		out = d.error ? { error: d.error } : { ok: d.compact.ok, ms: d.ms, bad: [d.compact, d.balanced, d.fast].map(f => `${f.layout.w}x${f.layout.h} ${f.rate.toFixed(0)}/m`), wrong: [...new Set([d.compact, d.balanced, d.fast])].map(f => overlap(f) || (single ? mixtureOk(f, t, single) : Engine.simulate(f.factory, 3600, 3300).sinks.some(s => !(s.rate > 0)) ? 'stops within an hour' : '')).find(Boolean) || '', purity: d.compact.purity, clean: d.compact.clean, haz: d.compact.hazards, order: d.compact.layout.area <= d.fast.layout.area && d.fast.rate >= d.compact.rate - 0.01 };
 	} catch (e) { out = { error: e.stack }; }
 	process.send({ t, single, out });
 });

@@ -15,9 +15,12 @@ for (const id in R) byName[R[id].name] = byName[R[id].name] || id;
 const EXCLUDED = /^(mix_virus|food|drink|glitter_pigmentation|pair_|feed_|reagent_explosion|maint_tar2)|competitive|_oxygen$|salbutamol_to|albuterol_to|\/alt$|spraytan2|glucose|mine_salve2|carpet/;
 const usable = data.reactions.filter(r => !/^(drinks_|food)/.test(r.file) && Object.keys(r.out).length && !EXCLUDED.test(r.id));
 // easier to bring along than to make
-const NATURAL = new Set(['toxin/plasma', 'water/holywater', 'blood']);
+const NATURAL = new Set(['toxin/plasma', 'water/holywater']);
 const makers = {};
 for (const r of usable) for (const o in r.out) if (!r.in[o] && !r.cat[o] && !SYNTH.has(o) && !NATURAL.has(o)) (makers[o] = makers[o] || []).push(r);
+// blood turns unstable mutagen into more blood. The chamber keeps this much for itself, it only has to be poured in once
+const SEED = 5;
+makers.blood = data.reactions.filter(r => r.id === 'mix_virus/mix_virus_2');
 
 function leaves(id, seen = []) {
 	if (SYNTH.has(id)) return 0;
@@ -52,7 +55,7 @@ function inputs(target, inl) {
 	const add = (id, amount) => {
 		if (id === target || inl.includes(id)) {
 			const r = best[id], runs = amount / r.out[id];
-			for (const k in r.cat) cat[k] = Math.max(cat[k] || 0, r.cat[k]);
+			for (const k in r.cat) cat[k] = Math.max(cat[k] || 0, k === id ? SEED : r.cat[k]);
 			for (const k in r.in) add(k, runs * r.in[k]);
 		} else need[id] = (need[id] || 0) + amount;
 	};
@@ -64,7 +67,7 @@ function inputs(target, inl) {
 const nice = v => Math.abs(v - Math.round(v)) < 1e-6;
 function build(target, mix, c) {
 	const req = [], cat = {};
-	for (const k in mix.cat) cat[k] = 1;
+	for (const k in mix.cat) cat[k] = k === target ? SEED : 1;
 	for (const [k, v] of c.buf) cat[k] = (cat[k] || 0) + v;
 	for (const k in mix.need) {
 		const v = mix.need[k] * c.scale;
@@ -79,7 +82,7 @@ function build(target, mix, c) {
 /* hard = what happens in a real factory: other chambers need a while to deliver and synthesizers are shared */
 function factory(ch, target, hard, late) {
 	const ids = new Set([...ch.req, ...ch.cat].map(x => x[0]));
-	return { synths: [...ids].map((id, i) => ({ id, out: 'g', manual: !SYNTH.has(id), delay: late > 0 ? i * late % 41 + 1 : hard && !SYNTH.has(id) && best[id] ? 40 : 0, rate: hard && (hard + i) % 2 ? 2 : 5, ...(late && late.id === id ? { delay: 100 } : late && late.id ? { delay: 0 } : {}) })), chambers: [ch], sinks: [{ in: 'o', target }] };
+	return { synths: [...ids].map((id, i) => ({ id, out: 'g', manual: !SYNTH.has(id), once: id === target ? SEED : undefined, purity: best[id] && target === 'blood' ? 1 : undefined, delay: late > 0 ? i * late % 41 + 1 : hard && !SYNTH.has(id) && best[id] ? 40 : 0, rate: hard && (hard + i) % 2 ? 2 : 5, ...(late && late.id === id ? { delay: 100 } : late && late.id ? { delay: 0 } : {}) })), chambers: [ch], sinks: [{ in: 'o', target }] };
 }
 const harmful = res => Object.keys(res.hazards).some(k => /^(overheat|impure|effect)/.test(k));
 function score(res) {
@@ -94,10 +97,10 @@ function score(res) {
 function trials(target, bufs) {
 	const good = x => x.sinks[0].purity >= 0.985 && x.sinks[0].clean >= 0.985 && x.sinks[0].rate > 0.05 && !harmful(x);
 	// does it recover when the machines were switched on one after another, or when one ingredient comes much later than the rest?
-	const recovers = ch => [...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => !ch.warm || !bufs.includes(id)).every(id => FLIPS.every(flip => good(Engine.simulate(factory(ch, target, 0, { id }), 260, 180, 2, flip))))
+	const recovers = ch => [...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => id !== target && (!ch.warm || !bufs.includes(id))).every(id => FLIPS.every(flip => good(Engine.simulate(factory(ch, target, 0, { id }), 260, 180, 2, flip))))
 		&& [3, 11, 17].every(late => FLIPS.every(flip => good(Engine.simulate(factory(ch, target, late % 3, late), 500, 300, 2, flip))));
 	// the same with a customer that only takes the product: a leftover nobody asks for then blocks the chamber for good
-	const closed = ch => [...[...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => !ch.warm || !bufs.includes(id)).map(id => ({ id })), 3, 7, 11, 17, 26].every(late => FLIPS.every(flip => {
+	const closed = ch => [...[...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => id !== target && (!ch.warm || !bufs.includes(id))).map(id => ({ id })), 3, 7, 11, 17, 26].every(late => FLIPS.every(flip => {
 		const f = factory(ch, target, 0, late);
 		f.sinks[0].only = true;
 		return good(Engine.simulate(f, 400, 260, 2, flip));
@@ -284,7 +287,7 @@ function find(target) {
 			const { worst } = t, s = worst.res.sinks[0];
 			out.push({
 				tight: t.tight, robust: t.robust, warm: cur.ch.warm || undefined,
-				inl, ext: ids.concat(Object.keys(mix.cat)).filter(k => !SYNTH.has(k) && best[k]), req: cur.ch.req, cat: cur.ch.cat, temp: cur.ch.temp, buf: seed.buf.map(x => x[0]),
+				inl, ext: ids.concat(Object.keys(mix.cat)).filter(k => !SYNTH.has(k) && best[k] && k !== target), req: cur.ch.req, cat: cur.ch.cat, temp: cur.ch.temp, buf: seed.buf.map(x => x[0]),
 				listed: !!(entry && (seed.listed || (!seed.buf.length && fromSheet.some(o => !o.buf.length)))),
 				rate: +(s.rate * 60).toFixed(1), purity: +s.purity.toFixed(3), clean: +s.clean.toFixed(3), ok: t.ok,
 				hazards: Object.keys(worst.res.hazards),

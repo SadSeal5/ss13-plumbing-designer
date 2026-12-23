@@ -53,6 +53,8 @@ button{cursor:pointer;min-height:44px;border:0;border-radius:4px;padding:8px 14p
 #map text{font:600 6.6px Barlow,"Segoe UI",sans-serif;fill:#fff;text-anchor:middle;paint-order:stroke;stroke:#16181b;stroke-width:2.4px;stroke-linejoin:round}
 .tools{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .stage button{background:var(--floor2);color:#fff}
+.stage button[aria-pressed=true]{background:#fff;color:#16181b}
+#map .far{opacity:.22;pointer-events:none}#map .under{pointer-events:none}
 .stage p{color:#d5d8dc}
 .big{font-size:60px;color:#fff}.big small{font-size:23px;font-weight:600}
 .facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0 20px;padding:0}
@@ -97,6 +99,7 @@ td b{font-weight:600}
 		<div class="seg" id="single" role="group" aria-label="Where the chemicals come out" data-tr-label="İlaçlar nereden çıksın"><span data-tr="İlaçlar">Chemicals</span><button data-v="1" data-tr="Tek yerden, karışık">One outlet, mixed</button><button data-v="0" data-tr="Ayrı ayrı">Separate</button></div>
 		<div class="seg" id="sink" role="group" aria-label="Outlet" data-tr-label="Çıkış"><span data-tr="Çıkış">Outlet</span><button data-v="gate">Output gate</button><button data-v="tank">Tank + output gate</button><button data-v="press" data-tr="Chemical press (hap/yama)">Chemical press (pills/patches)</button></div>
 		<label for="quick"><input id="quick" type="checkbox"> <span data-tr="Hız için catalyst (C) kullan">Use catalysts (C) for speed</span></label>
+		<label for="layers"><input id="layers" type="checkbox"> <span data-tr="Daha kompakt olması için layer kullan">Use layers for smaller designs</span></label>
 	</div>
 </header>
 <main>
@@ -105,6 +108,7 @@ td b{font-weight:600}
 		<p id="wait" role="status" style="grid-column:1/-1"></p>
 		<div id="left" hidden>
 			<svg id="map" role="group" aria-label="Factory plan, north is up" data-tr-label="Fabrika planı, üst kenar kuzey"></svg>
+			<div class="tools" id="show" role="group" aria-label="Layer to show" data-tr-label="Gösterilecek layer"></div>
 			<div class="tools"><button id="turn" data-tr="Planı 90° döndür">Rotate plan 90°</button><button id="flip" data-tr="Aynala">Mirror</button><button id="copy" data-tr="Tarifi kopyala">Copy recipe</button></div>
 		</div>
 		<div id="right" hidden>
@@ -123,6 +127,7 @@ td b{font-weight:600}
 	</footer>
 </main>
 <script id="engine" type="text/plain">/*ENGINE*/</script>
+<script id="layer" type="text/plain">/*LAYERS*/</script>
 <script id="solver" type="text/plain">/*SOLVER*/</script>
 <script id="data" type="application/json">/*DATA*/</script>
 <script id="recipes" type="application/json">/*RECIPES*/</script>
@@ -147,7 +152,7 @@ function speak(to) {
 	document.documentElement.lang = to;
 	DIRNAME = L(['güney', 'doğu', 'kuzey', 'batı'], ['south', 'east', 'north', 'west']);
 	DUCT = L({ green: 'yeşil', blue: 'mavi', red: 'kırmızı', yellow: 'sarı', cyan: 'camgöbeği', purple: 'mor', orange: 'turuncu' }, { green: 'green', blue: 'blue', red: 'red', yellow: 'yellow', cyan: 'cyan', purple: 'purple', orange: 'orange' });
-	KIND = { synth: 'Chemical synthesizer', input: 'Input gate', chamber: 'Reaction chamber', gate: 'Output gate', tank: 'Chemical tank', press: 'Chemical press', dose: L('Reaction chamber (dozaj)', 'Reaction chamber (dosing)'), duct: 'Fluid duct' };
+	KIND = { synth: 'Chemical synthesizer', input: 'Input gate', chamber: 'Reaction chamber', gate: 'Output gate', tank: 'Chemical tank', press: 'Chemical press', bridge: 'Layer manifold', dose: L('Reaction chamber (dozaj)', 'Reaction chamber (dosing)'), duct: 'Fluid duct' };
 	MODES = [['compact', L('Kompakt', 'Compact')], ['balanced', L('Verimli', 'Efficient')], ['fast', L('Hızlı', 'Fast')]];
 	for (const e of document.querySelectorAll('[data-tr]')) { e.dataset.en ??= e.innerHTML; e.innerHTML = L(e.dataset.tr, e.dataset.en); }
 	for (const e of document.querySelectorAll('[data-tr-label]')) { e.dataset.enLabel ??= e.getAttribute('aria-label'); e.setAttribute('aria-label', L(e.dataset.trLabel, e.dataset.enLabel)); }
@@ -158,11 +163,11 @@ speak(store.get('lang', (navigator.languages?.[0] || navigator.language || 'en')
 const known = Object.keys(recipes).filter(id => R[id] && recipes[id].options.length).sort((a, b) => R[a].name.localeCompare(R[b].name));
 const twice = new Set(known.map(id => R[id].name).filter((n, i, l) => l.indexOf(n) !== i));
 
-let targets = store.get('targets', SETS[0][1]).filter(id => known.includes(id)), mode = store.get('mode', 'compact'), plans = null, view = null, picked = null, job = 0, turns = 0, mirrored = false;
+let targets = store.get('targets', SETS[0][1]).filter(id => known.includes(id)), mode = store.get('mode', 'compact'), plans = null, view = null, picked = null, job = 0, turns = 0, mirrored = false, only = 0;
 let sink = store.get('sink', 'gate'), single = store.get('single', 1), doses = store.get('doses', {});
-const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('quick').checked = store.get('quick', false);
+const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('quick').checked = store.get('quick', false); $('layers').checked = store.get('layers', false);
 
-const source = $('engine').textContent + '\n' + $('solver').textContent + `
+const source = $('engine').textContent + '\n' + $('layer').textContent + '\n' + $('solver').textContent + `
 self.onmessage = e => { const m = e.data; if (m.data) { Solver.load(m.data, m.recipes); return; } let r; try { r = Solver.design(m.targets, m.opts); } catch (x) { r = { error: String(x) }; } self.postMessage({ job: m.job, r }); };`;
 let worker;
 function hire() {
@@ -174,12 +179,12 @@ function hire() {
 let busy = false;
 function waiting() {
 	$('wait').textContent = !targets.length ? L('Başlamak için yukarıdan en az bir kimyasal seç.', 'Pick at least one chemical above to start.')
-		: L(`En iyi yerleşim aranıyor, ${mixed() ? '5-15 saniye' : 'birkaç saniye'} sürer…`, `Looking for the best layout, this takes ${mixed() ? '5-15' : 'a few'} seconds…`);
+		: L(`En iyi yerleşim aranıyor, ${mixed() || $('layers').checked ? '5-15 saniye' : 'birkaç saniye'} sürer…`, `Looking for the best layout, this takes ${mixed() || $('layers').checked ? '5-15' : 'a few'} seconds…`);
 }
 $('lang').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== lang) { speak(b.dataset.v); store.set('lang', lang); drawChips(); if (plans) render(); else waiting(); } };
 function solve() {
-	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('quick', $('quick').checked);
-	job++; plans = null; picked = null;
+	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('quick', $('quick').checked); store.set('layers', $('layers').checked);
+	job++; plans = null; picked = null; only = 0;
 	if (busy || !worker) hire();
 	drawChips();
 	for (const [id, v] of [['sink', sink], ['single', String(single)]]) for (const b of $(id).querySelectorAll('button')) b.setAttribute('aria-pressed', b.dataset.v === v);
@@ -188,7 +193,7 @@ function solve() {
 	waiting();
 	if (!targets.length) { busy = false; return; }
 	busy = true;
-	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), quick: $('quick').checked, ms: 5000 } });
+	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), quick: $('quick').checked, layers: $('layers').checked, ms: 5000 } });
 }
 
 /* ---------- picker ---------- */
@@ -222,7 +227,7 @@ $('list').onmousedown = e => { e.preventDefault(); const li = e.target.closest('
 $('chips').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { targets = targets.filter(t => t !== b.dataset.id); solve(); } };
 $('sets').onclick = e => { const b = e.target.closest('[data-i]'); if (b) { targets = SETS[b.dataset.i][1].slice(); solve(); } };
 $('chips').onchange = e => { const id = e.target.dataset.dose; if (id) { doses[id] = Math.min(50, Math.max(1, Math.round(+e.target.value) || 10)); solve(); } };
-$('quick').onchange = solve;
+$('quick').onchange = $('layers').onchange = solve;
 $('single').onclick = e => { const b = e.target.closest('[data-v]'); if (b && +b.dataset.v !== single) { single = +b.dataset.v; solve(); } };
 $('sink').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== sink) { sink = b.dataset.v; solve(); } };
 
@@ -241,39 +246,56 @@ function render() {
 	$('modes').innerHTML = MODES.map(([k, label]) => { const f = plans[k]; return `<button data-k="${k}" aria-pressed="${k === mode}"><b>${label}</b>${f.layout.w}×${f.layout.h} ${L('kare', 'tiles')}, ${minutes(worstRate(f))} ${L('u/dk', 'u/min')}</button>`; }).join('');
 	show();
 }
-$('modes').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { mode = b.dataset.k; store.set('mode', mode); picked = null; render(); } };
+$('modes').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { mode = b.dataset.k; store.set('mode', mode); picked = null; only = 0; render(); } };
 
 function oriented(l) {
 	let items = l.items.map(i => ({ ...i })), w = l.w, h = l.h;
-	if (mirrored) items = items.map(i => { const d = (4 - i.dir) % 4; return { ...i, x: w - 1 - i.x, dir: i.dir === undefined ? undefined : i.kind === 'tank' ? (d + 2) % 4 : d }; });
+	// the acid and base ports of a chamber swap sides in a mirror, so their layers do too
+	if (mirrored) items = items.map(i => { const d = (4 - i.dir) % 4; return { ...i, x: w - 1 - i.x, layer: { 2: 4, 4: 2 }[i.layer] || i.layer, dir: i.dir === undefined ? undefined : i.kind === 'tank' ? (d + 2) % 4 : d }; });
 	for (let t = 0; t < turns; t++) { items = items.map(i => ({ ...i, x: h - 1 - i.y, y: i.x, dir: i.dir === undefined ? undefined : (i.dir + 3) % 4 })); [w, h] = [h, w]; }
 	return { items, w, h };
 }
-const ports = i => ({ synth: [[i.dir, 1]], input: [[i.dir, 1]], chamber: [[i.dir, 1], [(i.dir + 2) % 4, 0]], dose: [[i.dir, 1], [(i.dir + 2) % 4, 0]], gate: [[i.dir, 0]], press: [[i.dir, 0]], tank: [[(i.dir + 1) % 4, 1], [(i.dir + 3) % 4, 0]] })[i.kind] || [];
+const ports = i => ({ synth: [[i.dir, 1]], input: [[i.dir, 1]], chamber: [[i.dir, 1], [(i.dir + 2) % 4, 0]], dose: [[i.dir, 1], [(i.dir + 2) % 4, 0]], bridge: [[i.dir, 1], [(i.dir + 2) % 4, 0]], gate: [[i.dir, 0]], press: [[i.dir, 0]], tank: [[(i.dir + 1) % 4, 1], [(i.dir + 3) % 4, 0]] })[i.kind] || [];
 
+const layersOf = items => [...new Set(items.map(i => i.layer).filter(Boolean))].sort();
 function show() {
 	const f = plans[mode];
 	view = oriented(f.layout);
-	const { items, w, h } = view, find = (x, y) => items.find(i => i.x === x && i.y === y), num = {};
+	const { items, w, h } = view, num = {}, layers = layersOf(items);
+	if (!layers.includes(only)) only = 0;
 	f.plan.chambers.forEach((c, i) => num[i] = i + 1);
 	let s = '';
 	for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) s += `<rect x="${x * TILE + .5}" y="${y * TILE + .5}" width="31" height="31" fill="#3f454f"/>`;
-	items.forEach((i, n) => {
-		let g = '';
+	const near = (i, d) => items.filter(o => o.x === i.x + DIRS[d][0] && o.y === i.y + DIRS[d][1]);
+	// the game shifts every layer by 5 pixels to the upper right
+	const shift = layer => ((layer || 3) - 3) * 5, move = (layer, g) => layer && layer !== 3 ? `<g transform="translate(${shift(layer)} ${-shift(layer)})">${g}</g>` : g;
+	const joins = (i, o, d) => o.kind === 'duct' ? o.color === i.color && o.layer === i.layer : (o.kind === 'bridge' || o.layer === i.layer) && ports(o).some(p => p[0] === (d + 2) % 4);
+	// a manifold is on every layer, only the ones in use are drawn
+	const at = (i, d) => i.kind === 'bridge' ? (near(i, d).find(o => o.kind === 'duct' || ports(o).some(p => p[0] === (d + 2) % 4)) || i).layer : i.layer;
+	const order = items.map((i, n) => [i, n]).sort(([a], [b]) => (b.kind === 'duct') - (a.kind === 'duct'));
+	let lines = '', names = '';
+	for (const [i, n] of order) {
+		let g = '', far = only && i.kind !== 'bridge' && i.layer !== only;
 		if (i.kind === 'duct') {
-			const dirs = [2, 0, 1, 3].filter(d => { const o = find(i.x + DIRS[d][0], i.y + DIRS[d][1]); return o && (o.kind === 'duct' ? o.color === i.color : ports(o).some(p => p[0] === (d + 2) % 4)); });
+			if (far) continue;
+			const dirs = [2, 0, 1, 3].filter(d => near(i, d).some(o => joins(i, o, d)));
 			const key = 'nduct' + dirs.map(d => '_' + 'senw'[d]).join('');
-			g = `<g filter="url(#f-${i.color})"><image href="${art[key] || art.nduct}" width="32" height="32"/></g>`;
+			g = move(i.layer, `<g filter="url(#f-${i.color})"><image href="${art[key] || art.nduct}" width="32" height="32"/></g>`);
+			// machines hide the ducts below them, so those are traced on top
+			if (items.some(o => o.kind !== 'duct' && o.x === i.x && o.y === i.y)) lines += `<path class="under" transform="translate(${i.x * TILE + shift(i.layer)} ${i.y * TILE - shift(i.layer)})" d="${dirs.map(d => `M16 16L${16 + DIRS[d][0] * 16} ${16 + DIRS[d][1] * 16}`).join('')}" stroke="${HEX[i.color]}" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="${only ? 'none' : '4 4'}" fill="none"/>`;
 		} else {
-			for (const [d, out] of ports(i)) g += `<rect x="13" y="${16}" width="6" height="16" fill="${out ? '#ff8126' : '#8fd3ff'}" transform="rotate(${-90 * d} 16 16)"/>`;
-			const pic = { synth: 'synthesizer', input: 'pipe_input', chamber: 'reaction_chamber', dose: 'reaction_chamber', gate: 'pipe_output', tank: 'tank', press: 'pill_press' }[i.kind];
+			for (const [d, out] of ports(i)) g += move(at(i, d), `<rect x="13" y="${at(i, d) === 3 || !i.layer ? 16 : 23}" width="6" height="${at(i, d) === 3 || !i.layer ? 16 : 9}" fill="${out ? '#ff8126' : '#8fd3ff'}" transform="rotate(${-90 * d} 16 16)"/>`);
+			const pic = { synth: 'synthesizer', input: 'pipe_input', chamber: 'reaction_chamber', dose: 'reaction_chamber', gate: 'pipe_output', tank: 'tank', press: 'pill_press', bridge: 'manifold_' + 'senw'[i.dir] }[i.kind];
 			g += `<image href="${art[pic]}" width="32" height="32"/>`;
 			const label = i.kind === 'synth' || i.kind === 'input' ? short(R[i.id].name) : i.kind === 'chamber' ? '#' + num[i.index] : i.kind === 'dose' ? L('Dozaj', 'Dosing') : '';
-			if (label) g += `<text x="16" y="${i.kind === 'chamber' ? 19 : i.dir ? 28.5 : 13}"${i.kind === 'chamber' ? ' style="font-size:11px"' : ''}>${esc(label)}</text>`;
-			for (const [d, out] of ports(i)) g += `<path d="${out ? 'M12 26h8l-4 5z' : 'M12 31h8l-4 -5z'}" fill="${out ? '#ff8126' : '#8fd3ff'}" stroke="#16181b" transform="rotate(${-90 * d} 16 16)"/>`;
+			if (label) names += `<text class="${far ? 'far' : 'under'}" x="${i.x * TILE + 16}" y="${i.y * TILE + (i.kind === 'chamber' ? 19 : i.dir ? 28.5 : 13)}"${i.kind === 'chamber' ? ' style="font-size:11px"' : ''}>${esc(label)}</text>`;
+			for (const [d, out] of ports(i)) g += move(at(i, d), `<path d="${out ? 'M12 26h8l-4 5z' : 'M12 31h8l-4 -5z'}" fill="${out ? '#ff8126' : '#8fd3ff'}" stroke="#16181b" transform="rotate(${-90 * d} 16 16)"/>`);
 		}
-		s += `<g transform="translate(${i.x * TILE} ${i.y * TILE})" data-n="${n}" ${i.kind === 'duct' ? '' : `tabindex="0" role="button" aria-label="${title(i, f)}"`} class="${picked === n ? 'on' : ''}">${g}<rect class="hit" x="1" y="1" width="30" height="30" rx="2" fill="transparent"/></g>`;
-	});
+		s += `<g transform="translate(${i.x * TILE} ${i.y * TILE})" data-n="${n}" ${i.kind === 'duct' || far ? '' : `tabindex="0" role="button" aria-label="${title(i, f)}"`} class="${picked === n ? 'on' : ''}${far ? ' far' : ''}">${g}<rect class="hit" x="1" y="1" width="30" height="30" rx="2" fill="transparent"/></g>`;
+	}
+	s += lines + names;
+	$('show').hidden = layers.length < 2;
+	$('show').innerHTML = [0, ...layers].map(l => `<button data-l="${l}" aria-pressed="${l === only}">${l ? 'Layer ' + l : L('Hepsi', 'All layers')}</button>`).join('');
 	const filters = Object.entries(HEX).map(([k, c]) => { const v = [1, 3, 5].map(p => parseInt(c.slice(p, p + 2), 16) / 255); return `<filter id="f-${k}" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1"><feColorMatrix values="${v[0]} 0 0 0 0 0 ${v[1]} 0 0 0 0 0 ${v[2]} 0 0 0 0 0 1 0"/></filter>`; }).join('');
 	$('map').setAttribute('viewBox', `0 -9 ${w * TILE} ${h * TILE + 9}`);
 	$('map').innerHTML = `<defs>${filters}</defs>${s}<text x="${w * TILE / 2}" y="-2">${DIRNAME[2]}</text>`;
@@ -284,9 +306,13 @@ function show() {
 	if (low.length) notes.push(`${L('Tam saflık bulunamadı', 'Could not reach full purity')}: ${low.map(([id, p]) => `${name(id)} ${pct(Math.floor(p.purity * 100))}`).join(', ')}.`);
 	if (dirty.length) notes.push(`${L('Çıkışa başka madde de karışıyor', 'Other chemicals end up in the outlet')}: ${dirty.map(([id, p]) => L(`${name(id)} %${Math.floor(p.clean * 100)} oranında`, `${name(id)} makes up ${Math.floor(p.clean * 100)}%`)).join(', ')}.`);
 	if (!f.ok && !notes.length) notes.push(L('Bu tasarım bazı zamanlamalarda tıkanabiliyor; synthesizer\'ları aynı anda çalıştır ve çıkışı takip et.', 'This design can clog with some timings. Start the synthesizers together and keep an eye on the outlet.'));
-	const hand = [...new Set(items.filter(i => i.kind === 'input').map(i => i.id))];
+	const seed = items.filter(i => starter(f, i));
+	for (const id of new Set(seed.map(i => i.id))) notes.push(L(`${name(id)} fabrikanın içinde çoğaltılıyor: chamber'da duran ${name(id)}, gelen Unstable Mutagen'i ${name(id)} yapar ve kendisi eksilmez. Başta input gate'e bir kez ${seed.filter(i => i.id === id).map(i => starter(f, i) + 'u').join(' + ')} dökmen yeterli. Hastalıksız kan kullan, mutagen içindeki virüsü değiştirir.`, `${name(id)} is multiplied inside the factory: what stays in the chamber turns Unstable Mutagen into more ${name(id)} and is not used up. Pour ${seed.filter(i => i.id === id).map(i => starter(f, i) + 'u').join(' + ')} into the input gate once, at the start. Use blood without a disease, the mutagen changes any virus in it.`));
+	const hand = [...new Set(items.filter(i => i.kind === 'input' && !starter(f, i)).map(i => i.id))];
 	if (hand.length) notes.push(`${L("Synthesizer'ın üretemediği maddeyi input gate'e elle dökeceksin", 'Synthesizers cannot make these, pour them into the input gate by hand')}: ${hand.map(name).join(', ')}.`);
-	if (f.twin) notes.push(L('Tek fabrika bundan hızlısına çıkamıyor; hız için aynı fabrikadan iki tane yan yana duruyor.', 'One factory cannot go faster than this, so there are two copies of it side by side.'));
+	if (f.twin && layers.length) notes.push(L('Tek fabrika bundan hızlısına çıkamıyor; hız için aynı fabrikadan iki tane iç içe duruyor.', 'One factory cannot go faster than this, so there are two copies of it, pushed into each other.'));
+	else if (f.split && layers.length) notes.push(L('Burada her kimyasalın kendi fabrikası var ve iç içe duruyorlar. Boruların layer\'ına ve rengine dikkat et.', 'Every chemical has its own factory here, pushed into each other. Mind the layer and the colour of the ducts.'));
+	else if (f.twin) notes.push(L('Tek fabrika bundan hızlısına çıkamıyor; hız için aynı fabrikadan iki tane yan yana duruyor.', 'One factory cannot go faster than this, so there are two copies of it side by side.'));
 	else if (f.split) notes.push(L('Burada her kimyasalın kendi fabrikası var ve yan yana duruyorlar; ortak boru kullanan plandan daha iyi sonuç verdi. Boru renklerine dikkat et, farklı renkler birleşmez.', 'Every chemical has its own factory here, side by side. That worked better than sharing ducts. Mind the duct colours, different colours do not connect.'));
 	if (f.mix) {
 		const g = Object.values(f.mix.groups), sets = f.mix.sets > 1 ? Array.from({ length: f.mix.sets }, (_, k) => g[0].targets.slice(k * 3, k * 3 + 3)) : g.map(x => x.targets), list = sets.map(l => l.map(name).join(' + ')).join('; ');
@@ -296,27 +322,31 @@ function show() {
 	}
 	$('warn').innerHTML = notes.join('<br>');
 	const machines = items.filter(i => i.kind !== 'duct').length;
-	$('stats').innerHTML = (f.mix && per.length > 1 ? `<div class="big">${minutes(worstRate(f))} <small>${L('u/dk karışım', 'u/min mixture')}</small></div><p>${per.map(([id]) => `${name(id)} ${f.mix.doses[id]}u`).join(' + ')}</p>` : per.length === 1 ? `<div class="big">${minutes(per[0][1].rate)} <small>${L('u/dk', 'u/min')} ${name(per[0][0])}</small></div>` : per.map(([id, p]) => `<h3>${minutes(p.rate)} ${L('u/dk', 'u/min')} ${name(id)}</h3>`).join('')) + `<dl class="facts"><div><dt>${L('Saflık', 'Purity')}</dt><dd>${pct(Math.floor(f.purity * 1000 + .5) / 10)}</dd></div><div><dt>${L('Kapladığı alan', 'Area')}</dt><dd>${w}×${h} = ${w * h} ${L('kare', 'tiles')}</dd></div><div><dt>${L('Parça', 'Parts')}</dt><dd>${machines} ${L('makine', 'machines')}, ${items.length - machines} ${L('boru', 'ducts')}</dd></div><div><dt>${L('Constructor maddesi', 'Constructor matter')}</dt><dd>${f.matter}${f.matter > 200 ? ` (${Math.ceil(f.matter / 200)} ${L('dolum', 'fills')})` : ''}</dd></div></dl>`;
+	$('stats').innerHTML = (f.mix && per.length > 1 ? `<div class="big">${minutes(worstRate(f))} <small>${L('u/dk karışım', 'u/min mixture')}</small></div><p>${per.map(([id]) => `${name(id)} ${f.mix.doses[id]}u`).join(' + ')}</p>` : per.length === 1 ? `<div class="big">${minutes(per[0][1].rate)} <small>${L('u/dk', 'u/min')} ${name(per[0][0])}</small></div>` : per.map(([id, p]) => `<h3>${minutes(p.rate)} ${L('u/dk', 'u/min')} ${name(id)}</h3>`).join('')) + `<dl class="facts"><div><dt>${L('Saflık', 'Purity')}</dt><dd>${pct(Math.floor(f.purity * 1000 + .5) / 10)}</dd></div><div><dt>${L('Kapladığı alan', 'Area')}</dt><dd>${w}×${h} = ${w * h} ${L('kare', 'tiles')}</dd></div><div><dt>${L('Parça', 'Parts')}</dt><dd>${machines} ${L('makine', 'machines')}, ${items.length - machines} ${L('boru', 'ducts')}</dd></div>${layers.length > 1 ? `<div><dt>Layer</dt><dd>${layers.join(', ')}</dd></div>` : ''}<div><dt>${L('Constructor maddesi', 'Constructor matter')}</dt><dd>${f.matter}${f.matter > 200 ? ` (${Math.ceil(f.matter / 200)} ${L('dolum', 'fills')})` : ''}</dd></div></dl>`;
 	info(); cards(f); steps(f);
 	$('map').onclick = e => { const g = e.target.closest('[data-n]'); if (g) pick(+g.dataset.n); };
 	$('map').onkeydown = e => { const g = e.target.closest('[data-n]'); if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); const n = +g.dataset.n; pick(n); } };
 }
+$('show').onclick = e => { const b = e.target.closest('[data-l]'); if (b) { only = +b.dataset.l; picked = null; show(); } };
 function pick(n) { picked = n; for (const g of $('map').querySelectorAll('[data-n]')) g.classList.toggle('on', +g.dataset.n === n); info(); }
 const short = s => s.length <= 8 ? s : ({ 'Welding Fuel': 'W.Fuel', 'Stable Plasma': 'St.Plasm', 'Sulfuric Acid': 'S.Acid', Phosphorus: 'Phosph', Aluminium: 'Alumin' })[s] || s.slice(0, 7) + '.';
 const title = (i, f) => i.kind === 'dose' ? L('Dozaj chamber\'ı', 'Dosing chamber') : i.kind === 'chamber' ? `Reaction chamber ${i.index + 1}: ${name(i.id)}` : i.kind === 'duct' ? `Fluid duct, ${DUCT[i.color]}` : `${KIND[i.kind]}: ${name(i.id)}`;
+/* units that have to be poured into this input gate once, for chambers that multiply what they keep. 0 = an ordinary ingredient */
+const starter = (f, i) => i.kind === 'input' ? f.plan.chambers.reduce((a, c) => a + (c.in === f.plan.synths[i.index].out && c.id === i.id ? (c.o.cat.find(x => x[0] === i.id) || [0, 0])[1] : 0), 0) : 0;
 const spin = d => L(['döndürme yok', 'Alt+tık 1 kez', 'Alt+tık 2 kez', 'Alt+sağ tık 1 kez'], ['no rotation', 'Alt+click once', 'Alt+click twice', 'Alt+right-click once'])[d];
 const lines = o => [...o.cat.map(x => [...x, true]), ...o.req.map(x => [...x, false])];
 
 function info() {
 	const f = plans[mode], i = view.items[picked];
-	if (!i) { $('info').innerHTML = L('<h3>Bir makineye tıkla</h3><p>Ayarı ve yönü burada görünür. Turuncu ok çıkışı, açık mavi ok girişi gösterir.</p>', '<h3>Click a machine</h3><p>Its settings and direction show up here. Orange arrows are outputs, light blue arrows are inputs.</p>'); return; }
+	if (!i) { const below = layersOf(view.items).length > 1 ? L(' Kesikli çizgiler makinelerin altından geçen borulardır; tek bir layer\'ı görmek için planın altındaki düğmeleri kullan.', ' Dashed lines are ducts that run under machines. The buttons below the plan show a single layer.') : ''; $('info').innerHTML = L(`<h3>Bir makineye tıkla</h3><p>Ayarı ve yönü burada görünür. Turuncu ok çıkışı, açık mavi ok girişi gösterir.${below}</p>`, `<h3>Click a machine</h3><p>Its settings and direction show up here. Orange arrows are outputs, light blue arrows are inputs.${below}</p>`); return; }
 	let s = `<h3>${title(i, f)}</h3>`;
-	if (i.kind === 'duct') s += `<p><span class="sw" style="background:${HEX[i.color]}"></span>${L(`Constructor'da rengi ${DUCT[i.color]} yap. Farklı renkteki borular yan yana dursa da birleşmez.`, `Set the constructor's colour to ${DUCT[i.color]}. Ducts of different colours do not connect, even side by side.`)}</p>`;
-	else s += `<p>${L('Yön', 'Direction')}: ${DIRNAME[i.dir]} (${spin(i.dir)}, ${L('sonra wrench', 'then wrench')})</p>`;
+	if (i.kind === 'duct') s += `<p><span class="sw" style="background:${HEX[i.color]}"></span>${L(`Constructor'da rengi ${DUCT[i.color]} yap. Farklı renkteki borular yan yana dursa da birleşmez.`, `Set the constructor's colour to ${DUCT[i.color]}. Ducts of different colours do not connect, even side by side.`)}${i.layer ? L(` Layer: ${i.layer}.`, ` Layer: ${i.layer}.`) : ''}</p>`;
+	else s += `<p>${L('Yön', 'Direction')}: ${DIRNAME[i.dir]} (${spin(i.dir)}, ${L('sonra wrench', 'then wrench')})${i.layer ? `. Layer: ${i.layer}` : ''}</p>`;
 	if (i.kind === 'synth') s += `<p>${L(`Kimyasal: ${name(i.id)}. Miktarı 5 yap.`, `Chemical: ${name(i.id)}. Set the amount to 5.`)}</p>`;
-	if (i.kind === 'input') s += `<p>${L(`${name(i.id)} buraya elle dökülür.`, `Pour ${name(i.id)} in here by hand.`)}</p>`;
+	if (i.kind === 'input') s += `<p>${starter(f, i) ? L(`Üretim başlamadan önce buraya bir kez ${starter(f, i)}u ${name(i.id)} dök. Sonrasını fabrika kendisi çoğaltır.`, `Pour ${starter(f, i)}u ${name(i.id)} in here once, before production starts. The factory makes the rest itself.`) : L(`${name(i.id)} buraya elle dökülür.`, `Pour ${name(i.id)} in here by hand.`)}</p>`;
 	if (i.kind === 'chamber') s += `<p>${L('Sıcaklık', 'Temperature')}: ${f.plan.chambers[i.index].o.temp} K${f.plan.chambers[i.index].o.warm ? L(`. Önce ${f.plan.chambers[i.index].o.warm.map(name).join(' ve ')} ile bu sıcaklığa getir, sonra kalanları ekle.`, `. First reach this temperature with only ${f.plan.chambers[i.index].o.warm.map(name).join(' and ')}, then add the rest.`) : ''}</p><ol>${lines(f.plan.chambers[i.index].o).map(([id, v, c]) => `<li>${name(id)} ${v}u${c ? ' <b>C</b>' : ''}</li>`).join('')}</ol>`;
 	if (i.kind === 'dose') s += `<p>${L(`Tanktaki karışımı tam oranda gate'e verir. Ayarları #${i.index + 1} ile aynı.`, `Hands the mixture from the tank to the gate in the exact ratio. Same settings as #${i.index + 1}.`)}</p>`;
+	if (i.kind === 'bridge') s += `<p>${L(`${name(i.id)} buradan öbür layer'a geçer. Bütün layer'lara bağlandığı için constructor'ın layer'ı fark etmez.`, `Passes ${name(i.id)} on to the other layer. It connects to all layers, so the constructor's layer does not matter.`)}</p>`;
 	if (i.kind === 'press' && f.mix) s += `<p>${L(`Hacmi ${f.mix.groups[i.id].press}u yap.`, `Set the volume to ${f.mix.groups[i.id].press}u.`)}</p>`;
 	$('info').innerHTML = s;
 }
@@ -326,15 +356,28 @@ function cards(f) {
 	$('cards').innerHTML = [...seen.values()].map(({ c, n }) => `<article><h3>${n.join(L(' ve ', ' and '))} ${name(c.id)}</h3><p>${/^mix/.test(c.id) ? L('İlaçları bu oranda birleştirir', 'Combines the chemicals in this ratio') + (f.mix.groups[c.id].press ? `; ${L("press'in hacmi", 'press volume')} ${f.mix.groups[c.id].press}u` : '') : f.mix && c.id in f.mix.doses ? L('İlaç, karışıma gider', 'Finished, goes into the mixture') : c.final ? L('Son ürün', 'Final product') : L('Ara ürün, borulara geri verir', 'Intermediate, goes back into the ducts')}${c.o.inl.length ? L(`; ${c.o.inl.map(name).join(', ')} aynı tankta oluşur`, `; ${c.o.inl.map(name).join(', ')} forms in the same chamber`) : ''}${c.o.warm ? L(`. Önce yalnız ${c.o.warm.map(name).join(' ve ')} ile ${c.o.temp} K'e getir`, `. First reach ${c.o.temp} K with only ${c.o.warm.map(name).join(' and ')}`) : ''}</p><table><tr><th>${L('Sıcaklık', 'Temperature')}</th><th><b>${c.o.temp} K</b></th></tr>${lines(c.o).map(([id, v, cat]) => `<tr><td>${name(id)}${cat ? `<span class="c" title="${L('Catalyst düğmesi açık', 'Catalyst button on')}">C</span>` : ''}${c.o.buf.includes(id) ? ' buffer' : ''}</td><td>${v}u</td></tr>`).join('')}</table></article>`).join('');
 }
 const warm = o => o.warm ? L(`Önce yalnız ${o.warm.map(name).join(' ve ')} (C açık) ve ${o.temp} K gir; kalan maddeleri son adımda ekleyeceksin.`, `For now only enter ${o.warm.map(name).join(' and ')} (C on) and ${o.temp} K; the rest is added in a later step.`) : L('Yukarıdaki listesini gir; C yazanlarda C düğmesini aç.', 'Enter its list from above and turn on the C button where it says C.');
+/* machines nobody can walk up to once everything stands */
+function shut(items, w, h) {
+	const key = (x, y) => y * 99 + x, solid = new Set(items.filter(i => i.kind !== 'duct' && i.kind !== 'bridge').map(i => key(i.x, i.y))), seen = new Set([key(-1, -1)]), todo = [[-1, -1]];
+	for (const [x, y] of todo) for (const [dx, dy] of DIRS) { const a = x + dx, b = y + dy, k = key(a, b); if (a >= -1 && a <= w && b >= -1 && b <= h && !solid.has(k) && !seen.has(k)) { seen.add(k); todo.push([a, b]); } }
+	return items.filter(i => solid.has(key(i.x, i.y)) && i.kind !== 'duct' && !DIRS.some(([dx, dy]) => seen.has(key(i.x + dx, i.y + dy))));
+}
 function stepList(f) {
-	const { items } = view, count = l => { const m = new Map(); l.forEach(x => m.set(x, (m.get(x) || 0) + 1)); return [...m]; };
+	const { items, w, h } = view, layers = layersOf(items), on = i => i.layer ? `, layer ${i.layer}` : '', count = l => { const m = new Map(); l.forEach(x => m.set(x, (m.get(x) || 0) + 1)); return [...m]; };
 	const out = [];
-	const ducts = count(items.filter(i => i.kind === 'duct').map(i => i.color));
-	if (ducts.length) out.push(`${L('Boruları döşe', 'Lay the ducts')}: ${ducts.map(([c, n]) => `${n} ${DUCT[c]}`).join(', ')}. ${L('Constructor\'ın katmanı "Default Layer" kalsın.', 'Keep the constructor on "Default Layer".')}`);
-	for (const i of items.filter(i => i.kind === 'chamber').sort((a, b) => a.index - b.index)) out.push(L(`#${i.index + 1} reaction chamber'ı (${name(i.id)}) koy, ${DIRNAME[i.dir]} yönüne çevir (${spin(i.dir)}), wrench'le. ${warm(f.plan.chambers[i.index].o)}`, `Place reaction chamber #${i.index + 1} (${name(i.id)}), turn it ${DIRNAME[i.dir]} (${spin(i.dir)}) and wrench it down. ${warm(f.plan.chambers[i.index].o)}`));
-	for (const i of items.filter(i => ['tank', 'dose', 'gate', 'press'].includes(i.kind))) out.push(`${KIND[i.kind]} (${name(i.id)}): ${L(`${DIRNAME[i.dir]} yönü`, `facing ${DIRNAME[i.dir]}`)}, ${spin(i.dir)}, wrench.${i.kind === 'dose' ? L(` Ayarları #${i.index + 1} ile aynı.`, ` Same settings as #${i.index + 1}.`) : ''}${i.kind === 'press' && f.mix ? L(` Hacmi ${f.mix.groups[i.id].press}u yap${f.mix.groups[i.id].press > 40 ? ' (yama en fazla 40u alır, hap seç)' : ''}.`, ` Set the volume to ${f.mix.groups[i.id].press}u${f.mix.groups[i.id].press > 40 ? ' (patches only hold 40u, choose pills)' : ''}.`) : ''}`);
-	const s = items.filter(i => i.kind === 'synth' || i.kind === 'input');
-	out.push(L(`${s.length} ${s.some(i => i.kind === 'input') ? 'synthesizer ve input gate' : 'synthesizer'} koy ve plandaki yönlere çevir, ama henüz wrench'leme. Synthesizer'larda kimyasalı seç, miktarı 5 yap.`, `Place the ${s.length} ${s.some(i => i.kind === 'input') ? 'synthesizers and input gates' : 'synthesizers'} and turn them as on the plan, but do not wrench them yet. Choose the chemical on each synthesizer and set the amount to 5.`));
+	const ducts = l => count(items.filter(i => i.kind === 'duct' && i.layer === l).map(i => i.color)).map(([c, n]) => `${n} ${DUCT[c]}`).join(', ');
+	if (layers.length) {
+		const laid = layers.filter(ducts).map(l => `layer ${l}: ${ducts(l)}`).join('; ');
+		if (laid) out.push(L(`Önce bütün boruları döşe, çünkü bazıları makinelerin altında kalacak. ${laid}. Layer'ı constructor'ın menüsünden ya da fare tekerleğiyle seç, planda her layer'a ayrı ayrı bakabilirsin.`, `Lay all ducts first, some of them end up under machines. ${laid}. Choose the layer in the constructor's menu or with the mouse wheel. The plan can show each layer on its own.`));
+	} else if (ducts()) out.push(`${L('Boruları döşe', 'Lay the ducts')}: ${ducts()}. ${L('Constructor\'ın katmanı "Default Layer" kalsın.', 'Keep the constructor on "Default Layer".')}`);
+	for (const i of items.filter(i => i.kind === 'bridge')) out.push(L(`Layer manifold (${name(i.id)}): ${DIRNAME[i.dir]} yönü, ${spin(i.dir)}, wrench.`, `Layer manifold (${name(i.id)}): facing ${DIRNAME[i.dir]}, ${spin(i.dir)}, wrench.`));
+	for (const i of items.filter(i => i.kind === 'chamber').sort((a, b) => a.index - b.index)) out.push(L(`#${i.index + 1} reaction chamber'ı (${name(i.id)}) koy${on(i)}, ${DIRNAME[i.dir]} yönüne çevir (${spin(i.dir)}), wrench'le. ${warm(f.plan.chambers[i.index].o)}`, `Place reaction chamber #${i.index + 1} (${name(i.id)})${on(i)}, turn it ${DIRNAME[i.dir]} (${spin(i.dir)}) and wrench it down. ${warm(f.plan.chambers[i.index].o)}`));
+	for (const i of items.filter(i => ['tank', 'dose', 'gate', 'press'].includes(i.kind))) out.push(`${KIND[i.kind]} (${name(i.id)}): ${L(`${DIRNAME[i.dir]} yönü`, `facing ${DIRNAME[i.dir]}`)}, ${spin(i.dir)}${on(i)}, wrench.${i.kind === 'dose' ? L(` Ayarları #${i.index + 1} ile aynı.`, ` Same settings as #${i.index + 1}.`) : ''}${i.kind === 'press' && f.mix ? L(` Hacmi ${f.mix.groups[i.id].press}u yap${f.mix.groups[i.id].press > 40 ? ' (yama en fazla 40u alır, hap seç)' : ''}.`, ` Set the volume to ${f.mix.groups[i.id].press}u${f.mix.groups[i.id].press > 40 ? ' (patches only hold 40u, choose pills)' : ''}.`) : ''}`);
+	for (const i of items.filter(i => starter(f, i))) out.push(L(`Input gate (${name(i.id)}): ${DIRNAME[i.dir]} yönü, ${spin(i.dir)}${on(i)}, wrench. İçine ${starter(f, i)}u ${name(i.id)} dök ve synthesizer'ları wrench'lemeden önce chamber'a geçtiğini gör; kan sonra gelirse mutagen boruları tıkar.`, `Input gate (${name(i.id)}): facing ${DIRNAME[i.dir]}, ${spin(i.dir)}${on(i)}, wrench. Pour in ${starter(f, i)}u ${name(i.id)} and check that it has moved into the chamber before you wrench down any synthesizer. If it comes later, mutagen clogs the ducts.`));
+	const s = items.filter(i => i.kind === 'synth' || (i.kind === 'input' && !starter(f, i))), each = layers.length > 1 ? ` ${count(s.map(i => i.layer)).sort((a, b) => a[0] - b[0]).map(([l, n]) => `Layer ${l}: ${n}`).join(', ')}.` : '', where = i => `${name(i.id)} (${L(`${i.x + 1}. sütun, ${i.y + 1}. satır`, `column ${i.x + 1}, row ${i.y + 1}`)})`;
+	out.push(L(`${s.length} ${s.some(i => i.kind === 'input') ? 'synthesizer ve input gate' : 'synthesizer'} koy ve plandaki yönlere çevir, ama henüz wrench'leme. Synthesizer'larda kimyasalı seç, miktarı 5 yap.${each}`, `Place the ${s.length} ${s.some(i => i.kind === 'input') ? 'synthesizers and input gates' : 'synthesizers'} and turn them as on the plan, but do not wrench them yet. Choose the chemical on each synthesizer and set the amount to 5.${each}`));
+	const inner = shut(items, w, h).filter(i => s.includes(i));
+	if (inner.length) out.push(L(`Şunların etrafı tamamen kapanıyor, o yüzden bunları önce koy, ayarla ve hemen wrench'le: ${inner.map(where).join(', ')}.`, `These end up closed in on all sides, so place them first, set them up and wrench them right away: ${inner.map(where).join(', ')}.`));
 	out.push(L('Hepsini arka arkaya wrench\'le; üretim o anda başlar.', 'Wrench them all down one after the other. Production starts right away.'));
 	const wait = [...new Map(f.plan.chambers.map((c, i) => [i, c])).entries()].filter(([, c]) => c.o.warm);
 	if (wait.length) out.push(`${wait.map(([i, c]) => `#${i + 1} (${c.o.temp} K)`).join(', ')}: ${L('chamber bu sıcaklığa yaklaşıp ilk maddeleri dolunca listesindeki kalan maddeleri ekle. Erken eklersen ilk parti chamber\'ı tıkayabilir.', 'once the chamber is close to that temperature and its first chemicals are in, add the rest of its list. Too early, and the first batch can clog the chamber.')}`);
@@ -346,7 +389,7 @@ function stepList(f) {
 	return out;
 }
 function steps(f) {
-	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('quick').checked, done = store.get('done', {});
+	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('quick').checked + $('layers').checked, done = store.get('done', {});
 	const on = done.key === key ? done.on : [];
 	$('steps').innerHTML = stepList(f).map((t, i) => `<li><label for="s${i}"><input type="checkbox" id="s${i}" ${on.includes(i) ? 'checked' : ''}><span>${t}</span></label></li>`).join('');
 	$('steps').onchange = () => store.set('done', { key, on: [...$('steps').querySelectorAll('input')].flatMap((b, i) => b.checked ? [i] : []) });
@@ -355,9 +398,11 @@ $('turn').onclick = () => { turns = (turns + 1) % 4; picked = null; show(); };
 $('flip').onclick = () => { mirrored = !mirrored; picked = null; show(); };
 $('copy').onclick = async () => {
 	const f = plans[mode], text = s => { const d = document.createElement('div'); d.innerHTML = s; return d.textContent; };
-	const mark = i => ({ synth: 'S', input: 'I', chamber: 'C', gate: 'O', tank: 'T', dose: 'D', press: 'P' })[i.kind] + 'v>^<'[i.dir];
-	const rows = Array.from({ length: view.h }, (_, y) => Array.from({ length: view.w }, (_, x) => { const i = view.items.find(i => i.x === x && i.y === y); return i ? i.kind === 'duct' ? '+' + i.color[0] : mark(i) : ' .'; }).join(' '));
-	const t = [targets.map(id => R[id].name).join(' + '), ...rows, ...view.items.filter(i => i.kind === 'synth' || i.kind === 'input').map(i => `${mark(i)} (${i.x + 1},${i.y + 1}) ${R[i.id].name}`), ...f.plan.chambers.map((c, i) => `#${i + 1} ${text(name(c.id))} ${c.o.temp}K: ${lines(c.o).map(([id, v, k]) => `${R[id].name} ${v}${k ? ' (C)' : ''}`).join(', ')}`), ...stepList(f).map(text)].join('\n');
+	const mark = i => ({ synth: 'S', input: 'I', chamber: 'C', gate: 'O', tank: 'T', dose: 'D', press: 'P', bridge: 'M' })[i.kind] + 'v>^<'[i.dir];
+	const layers = layersOf(view.items), grid = of => Array.from({ length: view.h }, (_, y) => Array.from({ length: view.w }, (_, x) => { const i = view.items.find(i => i.x === x && i.y === y && of(i)); return i ? i.kind === 'duct' ? '+' + i.color[0] : mark(i) : ' .'; }).join(' '));
+	// ducts can lie under machines, so every layer gets a drawing of its own
+	const rows = layers.length < 2 ? grid(() => true) : [L('Makineler:', 'Machines:'), ...grid(i => i.kind !== 'duct'), ...layers.flatMap(l => [`Layer ${l}:`, ...grid(i => i.layer === l || i.kind === 'bridge')])];
+	const t = [targets.map(id => R[id].name).join(' + '), ...rows, ...view.items.filter(i => i.kind === 'synth' || i.kind === 'input').map(i => `${mark(i)} (${i.x + 1},${i.y + 1}) ${R[i.id].name}${i.layer ? ` L${i.layer}` : ''}`), ...f.plan.chambers.map((c, i) => `#${i + 1} ${text(name(c.id))} ${c.o.temp}K: ${lines(c.o).map(([id, v, k]) => `${R[id].name} ${v}${k ? ' (C)' : ''}`).join(', ')}`), ...stepList(f).map(text)].join('\n');
 	try { await navigator.clipboard.writeText(t); $('copy').textContent = L('Kopyalandı', 'Copied'); } catch { $('copy').textContent = L('Kopyalanamadı', 'Could not copy'); }
 	setTimeout(() => $('copy').textContent = L('Tarifi kopyala', 'Copy recipe'), 1600);
 };

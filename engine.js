@@ -163,7 +163,7 @@ class Holder {
 			const oxy = this.get('oxygen');
 			if (oxy) { this.temp = Math.max(this.temp - 20 * oxy.v, 0); this.remove('oxygen', oxy.v); }
 		} else if (r.id === 'pyrosium') this.temp += (20 - this.temp) * 0.25;
-		else if (!/^(drink|food)/.test(r.id)) this.note('effect', r);
+		else if (!/^(drink|food|mix_virus)/.test(r.id)) this.note('effect', r);
 	}
 	instant(r) {
 		let m = Infinity;
@@ -308,8 +308,9 @@ function transfer(from, to, amount, id, keep) {
 }
 
 class Synth {
-	constructor(d) { this.id = d.id; this.rate = d.rate || 5; this.out = d.out; this.h = new Holder(50, true); this.manual = d.manual; this.delay = d.delay || 0; this.taken = 0; }
-	machine(now) { if (now < this.delay) return; if (this.manual && !this.delay) { if (this.h.total < 40) this.h.add(this.id, 50, 300); return; } if (this.h.total < this.rate) this.h.add(this.id, this.rate, 300); }
+	constructor(d) { this.id = d.id; this.rate = d.rate || 5; this.out = d.out; this.h = new Holder(50, true); this.manual = d.manual; this.once = d.once; this.purity = d.purity; this.delay = d.delay || 0; this.taken = 0; }
+	// once = poured in by hand before the factory starts, and never again
+	machine(now) { if (this.once) { this.h.add(this.id, this.once, 300); this.once = 0; } if (now < this.delay || this.once === 0) return; if (this.manual && !this.delay) { if (this.h.total < 40) this.h.add(this.id, 50, 300, this.purity); return; } if (this.h.total < this.rate) this.h.add(this.id, this.rate, 300, this.purity); }
 	canGive(id) { return id ? !!this.h.get(id) : this.h.total > 0; }
 	give(to, amount, id) { const got = transfer(this.h, to, amount, id); this.taken += got; return got; }
 }
@@ -404,7 +405,7 @@ class Sink {
 }
 
 class Tank {
-	constructor(d) { this.in = d.in; this.out = d.out; this.id = d.id; this.h = new Holder(400, true); }
+	constructor(d) { this.in = d.in; this.out = d.out; this.id = d.id; this.h = new Holder(d.cap || 400, true); }
 	canGive(id) { return id ? !!this.h.get(id) : this.h.total > 0; }
 	give(to, amount, id) { return transfer(this.h, to, amount, id); }
 	demand(net) { if (!this.h.full()) request(net, this.h, TRANSFER); }
@@ -420,7 +421,7 @@ function request(net, holder, amount, id) {
 }
 
 /*
- * factory = { synths: [{id, rate, out, manual}], chambers: [{in, out, req: [[id, volume]], cat: [[id, volume]], temp, target}], sinks: [{in, target}] }
+ * factory = { synths: [{id, rate, out, manual, once, purity}], chambers: [{in, out, req: [[id, volume]], cat: [[id, volume]], temp, target}], sinks: [{in, target}] }
  * in / out are names of duct networks.
  */
 function simulate(factory, seconds = 240, warmup = 80, phase = 2, flip = false) {

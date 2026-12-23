@@ -3,9 +3,9 @@
  * places everything on tiles and checks the finished layout by running it through engine.js.
  */
 (function (root) {
-const Engine = root.Engine || require('./engine.js').Engine;
+const Engine = root.Engine || require('./engine.js').Engine, Layers = root.Layers || require('./layers.js').Layers;
 const DIRS = [[0, 1], [1, 0], [0, -1], [-1, 0]]; // south, east, north, west (y grows downwards)
-const COST = { synth: 15, input: 5, chamber: 15, dose: 15, duct: 1, gate: 5, tank: 20, press: 20 };
+const COST = { synth: 15, input: 5, chamber: 15, dose: 15, duct: 1, bridge: 5, gate: 5, tank: 20, press: 20 };
 const CAPS = { gate: 5, tank: 0, press: 3 };
 const SINKS = { gate: ['gate'], tank: ['tank', 'gate'], press: ['press'] };
 let RECIPES, SYNTH;
@@ -21,7 +21,7 @@ const isMix = id => MIX !== null && id in MIX.groups;
 const kindsOf = sink => PORT === 'tank' ? ['tank', 'port'] : PORT ? ['port'] : MIX && sink === 'tank' ? ['tank', 'dose', 'gate'] : SINKS[sink];
 
 function load(data, recipes) { Engine.load(data); RECIPES = recipes; CACHE = {}; BLOCKS = {}; SYNTH = new Set(data.synth); }
-let SINK = 'gate', STRICT = true, QUICK = false, CACHE = {};
+let SINK = 'gate', STRICT = true, QUICK = false, LAYERS = false, CACHE = {};
 /* the same setting with the fewest catalysts, see plain() in optimize.js */
 const plain = o => o.plain ? { ...o, ...o.plain, warm: o.plain.warm, plain: undefined } : o;
 const extra = o => o.cat.filter(x => !o.buf.includes(x[0])).length;
@@ -67,7 +67,10 @@ function expand(targets, choice) {
 function wire(chambers, merges) {
 	const parent = {};
 	const find = x => parent[x] === undefined || parent[x] === x ? x : (parent[x] = find(parent[x]));
-	const union = (a, b) => { a = find(a); b = find(b); if (a !== b) parent[b] = a; };
+	// a chamber that multiplies what it keeps gets its first share from its own input gate, nothing else may drink from that
+	const alone = {};
+	for (const c of chambers) if (seeds(c)) alone[c.key] = true;
+	const union = (a, b) => { if (alone[a] || alone[b]) return; a = find(a); b = find(b); if (a !== b) parent[b] = a; };
 	const users = id => chambers.filter(c => c.o.ext.includes(id));
 	for (const c of chambers) if (!c.final) { const u = users(c.id); for (const x of u) union(u[0].key, x.key); }
 	if (merges === 'grid') for (const c of chambers) union(chambers[0].key, c.key);
@@ -80,13 +83,18 @@ function wire(chambers, merges) {
 		if (!plan.nets.includes(net)) plan.nets.push(net);
 		plan.chambers.push({ id: c.id, final: c.final, o: c.o, in: net, out: c.final ? null : find(users(c.id)[0].key) });
 		for (const [id] of [...c.o.req, ...c.o.cat]) {
-			if (made.has(id) || bySupply[net + id]) continue;
+			if ((made.has(id) && id !== c.id) || bySupply[net + id]) continue;
 			bySupply[net + id] = true;
 			plan.synths.push({ id, out: net, manual: !SYNTH.has(id) });
 		}
 	}
 	return plan;
 }
+
+/* what a chamber keeps of its own product to make more of it, like blood */
+const seeds = c => (c.o.cat.find(x => x[0] === c.id) || [0, 0])[1];
+/* how much of it has to be poured in before the start: enough for all chambers on this network. undefined = not that kind of ingredient */
+const once = (plan, s) => plan.chambers.reduce((a, c) => a + (c.in === s.out && c.id === s.id ? seeds(c) : 0), 0) || undefined;
 
 function estimate(plan, sinkTiles) {
 	let tiles = plan.synths.length;
@@ -97,6 +105,8 @@ function estimate(plan, sinkTiles) {
 		for (const c of plan.chambers) { p += (c.in === net) + (c.out === net); loops += c.in === net && c.out === net; }
 		tiles += p <= 2 ? 0 : Math.ceil((p - 2) / 2) + loops;
 	}
+	// with layers most ducts hide under machines of another layer
+	if (LAYERS) { const machines = plan.synths.length + plan.chambers.reduce((a, c) => a + 1 + (c.final ? sinkTiles : 0), 0); tiles = machines + (tiles - machines) * (plan.nets.length > 1 ? 0.4 : 1); }
 	const rate = Math.min(...(MIX ? plan.chambers.filter(c => c.id in MIX.doses).map(c => c.o.rate / MIX.doses[c.id]) : plan.chambers.filter(c => c.final).map(c => c.o.rate)));
 	return { tiles, rate };
 }
@@ -108,10 +118,10 @@ const fixed = plan => plan.chambers.some(c => c.o.fixed);
 function toFactory(plan) {
 	return {
 		fixed: fixed(plan),
-		synths: plan.synths.map(s => ({ id: s.id, out: s.out, manual: s.manual })),
+		synths: plan.synths.map(s => ({ id: s.id, out: s.out, manual: s.manual, once: once(plan, s) })),
 		chambers: plan.chambers.map((c, i) => ({ in: c.in, out: c.out || 'out' + i, req: c.o.req, cat: c.o.cat, temp: c.o.temp, warm: c.o.warm, target: c.id })),
 		sinks: plan.chambers.map((c, i) => c.final ? outlet((PORT === 'tank' ? 'end' : 'out') + i, c.id, SINK) : null).filter(Boolean),
-		tanks: PORT === 'tank' ? plan.chambers.map((c, i) => c.final ? { in: 'out' + i, out: 'end' + i, id: c.id } : null).filter(Boolean) : [],
+		tanks: PORT === 'tank' ? plan.chambers.map((c, i) => c.final ? { in: 'out' + i, out: 'end' + i, id: c.id } : null).filter(Boolean) : (plan.bridges || []).map(b => ({ in: b.in, out: b.out, id: b.id, cap: 50 })),
 	};
 }
 
@@ -317,12 +327,12 @@ function placeOnce(plan, sinkKinds, rand) {
 
 /* people have to be able to walk up to the gates */
 function reachable(items, w, h) {
-	const map = new Map(items.map(i => [K(i.x, i.y), i])), reach = new Set([K(-1, -1)]), queue = [[-1, -1]];
+	const map = new Map(items.map(i => [K(i.x, i.y), i])), solid = new Set(items.filter(i => i.kind !== 'duct' && i.kind !== 'bridge').map(i => K(i.x, i.y))), reach = new Set([K(-1, -1)]), queue = [[-1, -1]];
 	while (queue.length) {
 		const [x, y] = queue.pop();
 		for (const [dx, dy] of DIRS) {
-			const nx = x + dx, ny = y + dy, k = K(nx, ny), item = map.get(k);
-			if (nx < -1 || nx > w || ny < -1 || ny > h || reach.has(k) || (item && item.kind !== 'duct')) continue;
+			const nx = x + dx, ny = y + dy, k = K(nx, ny);
+			if (nx < -1 || nx > w || ny < -1 || ny > h || reach.has(k) || solid.has(k)) continue;
 			reach.add(k); queue.push([nx, ny]);
 		}
 	}
@@ -350,18 +360,57 @@ function islands(plan) {
 	return Object.values(out);
 }
 
+/* several plans as one. nets get a number in front so that they stay apart */
+function join(plans) {
+	const plan = { chambers: [], synths: [], nets: [], bridges: [] };
+	plans.forEach((p, n) => {
+		const own = net => net && n + ':' + net;
+		plan.nets.push(...p.nets.map(own));
+		plan.chambers.push(...p.chambers.map(x => ({ ...x, in: own(x.in), out: own(x.out) })));
+		plan.synths.push(...p.synths.map(x => ({ ...x, out: own(x.out) })));
+		plan.bridges.push(...(p.bridges || []).map(x => ({ ...x, in: own(x.in), out: own(x.out) })));
+	});
+	return plan;
+}
+
+/*
+ * Everything that hangs together through chambers is on one layer. A layer manifold behind a chamber that makes an ingredient cuts it
+ * loose, so that its ducts can run under the rest of the factory. It passes on whatever it gets, which is safe because these chambers let nothing
+ * but their product out. most = only where at least that many machines share the ducts, a manifold takes a tile too.
+ */
+function bridged(plan, most) {
+	const size = net => plan.synths.filter(s => s.out === net).length + plan.chambers.reduce((a, c) => a + (c.in === net) + (c.out === net), 0);
+	const makers = new Map();
+	for (const c of plan.chambers) if (c.out && c.out !== c.in) { const k = c.id + '>' + c.out; if (!makers.has(k)) makers.set(k, []); makers.get(k).push(c); }
+	let cut = [...makers].filter(([, l]) => l.some(c => size(c.in) >= most));
+	for (;;) {
+		const keys = new Set(cut.map(([k]) => k));
+		const next = {
+			...plan, nets: [...plan.nets, ...keys],
+			chambers: plan.chambers.map(c => c.out && c.out !== c.in && keys.has(c.id + '>' + c.out) ? { ...c, out: c.id + '>' + c.out } : c),
+			bridges: cut.map(([k, [c]]) => ({ id: c.id, in: k, out: c.out })),
+		};
+		if (!cut.length) return null;
+		// useless where both sides are still connected some other way
+		const strand = Layers.strands(next), good = cut.filter(([k, [c]]) => strand[k] !== strand[c.out]);
+		if (good.length === cut.length) return next;
+		cut = good;
+	}
+}
+
+const unbridged = plan => { const to = new Map((plan.bridges || []).map(b => [b.in, b.out])); return { ...plan, bridges: [], nets: plan.nets.filter(n => !to.has(n)), chambers: plan.chambers.map(c => to.has(c.out) ? { ...c, out: to.get(c.out) } : c) }; };
+
 /* finished layouts next to each other, with a free lane in between only if people need it */
 function pack(parts) {
+	const plan = join(parts.map(p => p.plan));
 	let best = null;
 	for (const wide of [true, false]) for (const gap of [0, 1]) {
-		const plan = { chambers: [], synths: [], nets: [] }, items = [];
-		let offset = 0;
+		const items = [];
+		let offset = 0, c = 0, k = 0;
 		parts.forEach((p, n) => {
-			const c = plan.chambers.length, k = plan.synths.length, own = net => net && n + ':' + net;
-			for (const i of p.layout.items) items.push({ ...i, x: i.x + (wide ? offset : 0), y: i.y + (wide ? 0 : offset), net: own(i.net), index: i.index === undefined ? undefined : i.index + (i.kind === 'synth' || i.kind === 'input' ? k : c) });
+			for (const i of p.layout.items) items.push({ ...i, x: i.x + (wide ? offset : 0), y: i.y + (wide ? 0 : offset), net: i.net && n + ':' + i.net, index: i.index === undefined ? undefined : i.index + (i.kind === 'synth' || i.kind === 'input' ? k : c) });
 			offset += (wide ? p.layout.w : p.layout.h) + gap;
-			plan.chambers.push(...p.plan.chambers.map(x => ({ ...x, in: own(x.in), out: own(x.out) })));
-			plan.synths.push(...p.plan.synths.map(x => ({ ...x, out: own(x.out) })));
+			c += p.plan.chambers.length; k += p.plan.synths.length;
 		});
 		const w = Math.max(...items.map(i => i.x)) + 1, h = Math.max(...items.map(i => i.y)) + 1;
 		if ((best && best.layout.area <= w * h) || !reachable(items, w, h)) continue;
@@ -373,9 +422,13 @@ function pack(parts) {
 	return best;
 }
 
-function layout(plan, sink, ms, tries) {
-	const rand = rng(7 + plan.synths.length * 31 + plan.chambers.length), end = Date.now() + ms;
+function layout(plan, sink, ms, tries, seed = 7, below = 0) {
+	const rand = rng(seed + plan.synths.length * 31 + plan.chambers.length), end = Date.now() + ms;
 	let best = null;
+	if (LAYERS) {
+		best = Layers.place(plan, kindsOf(sink), ms, rand, !!MIX, below);
+		return best && paint(best) ? best : null;
+	}
 	for (let i = 0; i < tries && (i % 32 || Date.now() < end); i++) {
 		const l = placeOnce(plan, kindsOf(sink), rand);
 		if (l && (!best || l.cost < best.cost)) best = l;
@@ -387,46 +440,63 @@ function layout(plan, sink, ms, tries) {
 /* neighbouring networks need another pipe colour, otherwise their ducts would join */
 const COLORS = ['green', 'blue', 'red', 'yellow', 'cyan', 'purple', 'orange'];
 function paint(l) {
-	const at = new Map(l.items.map(i => [K(i.x, i.y), i])), touch = {};
+	const at = tiles(l), touch = {}, near = {};
 	for (const i of l.items) if (i.kind === 'duct') {
-		touch[i.net] = touch[i.net] || new Set();
-		for (const [dx, dy] of DIRS) { const o = at.get(K(i.x + dx, i.y + dy)); if (o && o.kind === 'duct' && o.net !== i.net) touch[i.net].add(o.net); }
+		touch[i.net] = touch[i.net] || new Set(); near[i.net] = near[i.net] || new Set();
+		for (const [dx, dy] of [...DIRS, [0, 0]]) for (const o of at(i.x + dx, i.y + dy)) if (o.kind === 'duct' && o.net !== i.net) (layerOf(o) === layerOf(i) ? touch : near)[i.net].add(o.net);
 	}
 	const color = {};
-	for (const net in touch) color[net] = COLORS.find(c => ![...touch[net]].some(o => color[o] === c));
+	// ducts of other layers never join, but the plan is easier to read if they differ too
+	for (const net in touch) { const free = COLORS.filter(c => ![...touch[net]].some(o => color[o] === c)); color[net] = free.find(c => ![...near[net]].some(o => color[o] === c)) || free[0]; }
 	for (const i of l.items) if (i.kind === 'duct') i.color = color[i.net];
+	return l.items.every(i => i.kind !== 'duct' || i.color);
+}
+const layerOf = i => i.layer || 3;
+/* what lies on a tile: at most one machine, and ducts on layers that it does not use */
+function tiles(l) {
+	const map = new Map();
+	for (const i of l.items) { const k = K(i.x, i.y); if (map.has(k)) map.get(k).push(i); else map.set(k, [i]); }
+	return (x, y) => map.get(K(x, y)) || [];
 }
 
 /* reads the networks back from the placed tiles by the rules of ducts.dm, without looking at the plan's network names */
 function readBack(l, plan) {
-	const at = new Map(l.items.map(i => [K(i.x, i.y), i]));
-	const net = new Map();
+	const at = tiles(l), net = new Map(), ducts = (x, y, layer) => at(x, y).find(o => o.kind === 'duct' && layerOf(o) === layer), chamber = i => i.kind === 'chamber' || i.kind === 'dose';
+	// layers a machine blocks: its own, for chambers also those of the acid and the base port, for manifolds all
+	const uses = (i, layer) => i.kind === 'bridge' || layerOf(i) === layer || (chamber(i) && (layer === 2 || layer === 4));
+	for (const i of l.items) for (const o of at(i.x, i.y)) if (i !== o && (i.kind === 'duct' ? o.kind === 'duct' ? layerOf(o) === layerOf(i) : uses(o, layerOf(i)) : o.kind !== 'duct')) throw new Error('two things on one tile');
 	let n = 0;
 	for (const i of l.items) if (i.kind === 'duct' && !net.has(i)) {
 		const id = 'n' + n++, queue = [i];
 		net.set(i, id);
 		while (queue.length) {
 			const c = queue.pop();
-			for (const [dx, dy] of DIRS) { const o = at.get(K(c.x + dx, c.y + dy)); if (o && o.kind === 'duct' && o.color === c.color && !net.has(o)) { net.set(o, id); queue.push(o); } }
+			for (const [dx, dy] of DIRS) { const o = ducts(c.x + dx, c.y + dy, layerOf(c)); if (o && o.color === c.color && !net.has(o)) { net.set(o, id); queue.push(o); } }
 		}
 	}
 	// ports: [direction, supplies]. Facing: synthesizers and chambers push out of their front, gates pull through it, tanks pull from their right
-	const ports = i => ({ synth: [[i.dir, 1]], input: [[i.dir, 1]], chamber: [[i.dir, 1], [(i.dir + 2) % 4, 0]], dose: [[i.dir, 1], [(i.dir + 2) % 4, 0]], gate: [[i.dir, 0]], press: [[i.dir, 0]], tank: [[(i.dir + 1) % 4, 1], [(i.dir + 3) % 4, 0]] })[i.kind] || [];
-	const link = (i, want) => {
+	const ports = i => ({ synth: [[i.dir, 1]], input: [[i.dir, 1]], chamber: [[i.dir, 1], [(i.dir + 2) % 4, 0]], dose: [[i.dir, 1], [(i.dir + 2) % 4, 0]], bridge: [[i.dir, 1], [(i.dir + 2) % 4, 0]], gate: [[i.dir, 0]], press: [[i.dir, 0]], tank: [[(i.dir + 1) % 4, 1], [(i.dir + 3) % 4, 0]] })[i.kind] || [];
+	const links = (i, want, layer) => {
 		const port = ports(i).find(p => p[1] === want);
-		if (!port) return null;
-		const [dx, dy] = DIRS[port[0]], o = at.get(K(i.x + dx, i.y + dy));
-		if (!o) return null;
-		if (o.kind === 'duct') return net.get(o);
-		if (!ports(o).some(p => p[1] !== want && p[0] === (port[0] + 2) % 4)) return null;
-		const pair = want ? [i, o] : [o, i];
-		return 'd' + pair[0].x + ',' + pair[0].y;
+		if (!port) return [];
+		const [dx, dy] = DIRS[port[0]], found = [];
+		for (const o of at(i.x + dx, i.y + dy)) {
+			const any = i.kind === 'bridge' || o.kind === 'bridge';
+			if (!any && layerOf(o) !== layer) continue;
+			if (o.kind === 'duct') found.push(net.get(o));
+			else if (ports(o).some(p => p[1] !== want && p[0] === (port[0] + 2) % 4)) { const pair = want ? [i, o] : [o, i]; found.push('d' + pair[0].x + ',' + pair[0].y); }
+		}
+		return found;
 	};
+	const link = (i, want) => { const found = links(i, want, layerOf(i)); if (found.length > 1) throw new Error('two networks at one end'); return found[0] || null; };
+	// the acid port is on the right of a chamber on layer 2, the base port on its left on layer 4. Nothing may get in there
+	for (const i of l.items) if (chamber(i)) for (const [side, layer] of [[3, 2], [1, 4]]) { const [dx, dy] = DIRS[(i.dir + side) % 4]; if (ducts(i.x + dx, i.y + dy, layer)) throw new Error('duct at a buffer port'); }
 	const f = { fixed: fixed(plan), synths: [], chambers: [], sinks: [], tanks: [] };
 	for (const i of l.items) {
-		if (i.kind === 'synth' || i.kind === 'input') f.synths.push({ id: i.id, out: link(i, 1), manual: i.kind === 'input' });
+		if (i.kind === 'synth' || i.kind === 'input') f.synths.push({ id: i.id, out: link(i, 1), manual: i.kind === 'input', once: once(plan, plan.synths[i.index]) });
 		if (i.kind === 'chamber') { const o = plan.chambers[i.index].o; f.chambers.push({ in: link(i, 0), out: link(i, 1), req: o.req, cat: o.cat, temp: o.temp, warm: o.warm, target: i.id }); if (PORT === 'duct' && plan.chambers[i.index].final) f.sinks.push({ in: link(i, 1), target: i.id, only: true }); }
 		if (i.kind === 'tank' && (PORT || (MIX && !isMix(i.id)))) { f.tanks.push({ in: link(i, 0), out: link(i, 1), id: i.id }); if (PORT) f.sinks.push({ in: link(i, 1), target: i.id, only: true }); continue; }
+		if (i.kind === 'bridge') { f.tanks.push({ in: link(i, 0), out: link(i, 1), id: i.id, cap: 50 }); continue; }
 		if (i.kind === 'press' || i.kind === 'tank' || (i.kind === 'gate' && !l.items.some(t => t.kind === 'tank' && (!MIX || isMix(t.id))))) f.sinks.push(outlet(link(i, 0), i.id, i.kind));
 		if ((i.kind === 'gate' || i.kind === 'dose') && !link(i, 0)) throw new Error('gate without a source');
 	}
@@ -531,6 +601,17 @@ function boost(plan, targets, first, end) {
 }
 
 function finish(plan, targets, sink, ms) {
+	if (LAYERS) {
+		// with manifolds everywhere, only behind the bigger parts, or without any
+		const seen = new Set(), found = [plan, bridged(plan, 0), bridged(plan, 5)].filter(p => { const k = p && (p.bridges || []).map(b => b.in).join(); return p && !seen.has(k) && seen.add(k); });
+		let first = null;
+		for (const f of found.map(p => ({ plan: p, layout: layout(p, sink, ms / found.length) })).filter(f => f.layout).sort((a, b) => a.layout.cost - b.layout.cost)) {
+			const done = check(f.plan, f.layout, targets);
+			if (done.ok) return done;
+			first = first || done;
+		}
+		return first;
+	}
 	const parts = islands(plan), lone = layout(plan, sink, parts.length > 1 ? ms / 2 : ms, 6000);
 	let best = lone && { plan, layout: lone };
 	if (parts.length > 1) {
@@ -565,6 +646,8 @@ const BEST = {
 	balanced: c => -c.perTile,
 	fast: c => -c.rate * 100 + c.layout.area,
 };
+
+const smallestOf = list => [...new Set(list)].sort((a, b) => BEST.compact(a) - BEST.compact(b)).slice(0, 6);
 
 /* splits chemicals into groups of at most `most`, with sums as even as possible */
 function divide(ids, dose, most) {
@@ -611,7 +694,7 @@ function simplify(f, targets, [price, floor]) {
 	for (const o of seen) {
 		const { id, final } = chambers.find(alike(o));
 		if (isMix(id)) continue;
-		const list = options(id, !final).flatMap(x => x.plain ? [x, plain(x)] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
+		const list = options(id, !final).flatMap(x => x.plain ? [x, plain(x)] : [x]).filter(x => things(x) === things(o) && size(x) < size(o) && !(LAYERS && x.warm && !o.warm));
 		if (list.length) swaps.push({ from: o, list: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate) });
 	}
 	const apply = done => ({ ...f.plan, chambers: chambers.map(c => { const s = done.find(x => x.from === c.o); return s ? { ...c, o: s.to } : c; }) });
@@ -627,12 +710,23 @@ function simplify(f, targets, [price, floor]) {
 	MIX = mix; SINK = sink;
 	return best || f;
 }
+/* the chosen design gets more time for its layout than the candidates did */
+function polish(f, targets, ms, below = f.layout.area) {
+	const mix = MIX, sink = SINK;
+	MIX = f.mix; SINK = f.sink;
+	let best = f;
+	const l = layout(f.plan, f.sink, ms, 0, 23, below);
+	if (l) { const x = check(f.plan, l, MIX ? Object.keys(MIX.groups) : targets); if (x.ok) best = { ...f, ...x }; }
+	MIX = mix; SINK = sink;
+	return best;
+}
+
 // with catalysts for speed: the fast design keeps every one that helps, the others only those that are worth the click
 const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] }, LEAST = [1, 0];
 
 /* returns { compact, balanced, fast }, each a finished and simulated design. opts.quick = use catalysts to make chambers faster */
 function design(targets, opts = {}) {
-	QUICK = !!opts.quick;
+	QUICK = !!opts.quick; LAYERS = !!opts.layers;
 	let d = draft(targets, opts);
 	if (!QUICK && (d.error || !d.compact.ok)) {
 		// it does not work with the simplest settings, so take the usual ones and remove what can go
@@ -641,14 +735,38 @@ function design(targets, opts = {}) {
 		if (!other.error && (d.error || other.compact.ok)) d = other;
 	}
 	if (d.error) return d;
+	if (LAYERS) {
+		// the chosen ones and the next smallest, which may turn out smaller with more time
+		const until = Date.now() + (opts.ms || 6000) * 0.6, picked = [d.compact, d.balanced, d.fast].filter(f => f.ok), near = [], done = new Map();
+		for (const f of d.near || []) if (f.ok && near.length < 2 && f.layout.area <= d.compact.layout.area * 1.25 && !near.some(n => n.rate === f.rate && n.layout.items.length === f.layout.items.length)) near.push(f);
+		const all = [...new Set([...near, ...picked])], share = f => near.includes(f) || f === d.compact ? 2 : 1;
+		let smallest = Math.min(...picked.map(f => f.layout.area));
+		all.forEach((f, i) => {
+			// one that nobody asked for has to become the smallest
+			const below = picked.includes(f) ? f.layout.area : Math.min(f.layout.area, smallest);
+			const x = polish(f, targets, (until - Date.now()) * share(f) / all.slice(i).reduce((a, o) => a + share(o), 0), below);
+			done.set(f, x); smallest = Math.min(smallest, x.layout.area);
+		});
+		for (const k in TRADE) d[k] = done.get(d[k]) || d[k];
+		for (const f of done.values()) if (d.compact.ok && BEST.compact(f) < BEST.compact(d.compact)) d.compact = f;
+		// a bigger factory has to be worth its room
+		if (d.compact.ok && d.fast.rate < d.compact.rate * 1.03) d.fast = d.compact;
+	}
 	QUICK = true;
 	for (const k in TRADE) if (d[k].ok) d[k] = simplify(d[k], targets, opts.quick ? TRADE[k] : LEAST);
 	// other settings can turn the order around
 	if (d.compact.ok) {
+		for (const f of [d.balanced, d.fast]) if (f.ok && f.layout.area < d.compact.layout.area) d.compact = f;
 		if (d.compact.perTile >= d.balanced.perTile) d.balanced = d.compact;
 		for (const f of [d.compact, d.balanced]) if (f.rate > d.fast.rate) d.fast = f;
 	}
 	return d;
+}
+/* finished factories as one: next to each other, or pushed into each other with layers */
+function beside(parts, targets, opts, ms) {
+	if (LAYERS) return finish(join(parts.map(p => unbridged(p.plan))), targets, opts.sink || 'gate', ms || (opts.ms || 6000) * 0.15);
+	const packed = pack(parts);
+	return packed && check(packed.plan, packed.layout, targets);
 }
 function draft(targets, opts) {
 	MIX = null;
@@ -657,7 +775,7 @@ function draft(targets, opts) {
 	const d = choose(targets, opts);
 	// when no bigger factory works out, two of the same are the way to go faster
 	if (d.fast && d.fast.ok && d.fast.rate < d.compact.rate * 1.3) {
-		const two = pack([d.fast, d.fast]), f = two && check(two.plan, two.layout, targets);
+		const f = beside([d.fast, d.fast], targets, opts);
 		if (f && f.ok && f.rate > d.fast.rate * 1.3) d.fast = { ...f, twin: true };
 	}
 	return d;
@@ -667,16 +785,16 @@ function draft(targets, opts) {
 function blocks(id, ms) {
 	const key = id + STRICT + QUICK;
 	if (BLOCKS[key]) return BLOCKS[key];
-	const mix = MIX;
+	const mix = MIX, layers = LAYERS, sink = SINK;
 	let found = [];
-	MIX = null;
+	MIX = null; LAYERS = false;
 	for (const kind of ['duct', 'tank']) {
 		if (found.some(f => f.ok)) break;
 		PORT = kind;
 		const d = together([id], { strict: STRICT, sink: 'tank', ms });
 		if (!d.error && (d.compact.ok || !found.length)) found = [...new Set([d.compact, d.balanced, d.fast])];
 	}
-	PORT = false; MIX = mix;
+	PORT = false; MIX = mix; LAYERS = layers; SINK = sink;
 	return BLOCKS[key] = found;
 }
 
@@ -775,6 +893,13 @@ function modular(targets, sink, ms) {
 			parts.push({ mixer: false, shapes: turned({ ...b.layout, items: b.layout.items.map(x => ({ ...x, net: net(x.net), color: undefined, index: x.index === undefined ? undefined : x.index + (x.kind === 'synth' || x.kind === 'input' ? k : c) })) }) });
 		});
 		const rand = rng(5 + n), end = Date.now() + (until - Date.now()) / (some.length - n);
+		if (LAYERS) {
+			// the same machines, but free to stand anywhere. A block with a tank keeps it
+			const tanks = new Set(parts.flatMap(p => p.mixer ? [] : p.shapes[0].items.filter(i => i.kind === 'tank').map(i => i.index)));
+			const f = finish({ ...plan, chambers: plan.chambers.map((c, i) => tanks.has(i) ? { ...c, tail: ['tank'] } : c) }, targets, sink, end - Date.now());
+			if (f) out.push(f);
+			return;
+		}
 		let best = null;
 		while (Date.now() < end) { const l = assemble(parts, rand); if (l && (!best || l.cost < best.cost)) best = l; }
 		if (best) out.push(check(plan, best, targets));
@@ -794,10 +919,11 @@ function collected(targets, opts) {
 	if (targets.length < 7) found.push(together(Object.keys(mix.groups), { ...opts, ms: ms / 2 }));
 	found.push(...modular(targets, opts.sink || 'gate', ms / 2).map(f => ({ compact: f })));
 	MIX = null;
-	const all = found.flatMap(d => [d.compact, d.balanced, d.fast]).filter(f => f && (!one || outlets(f) === 1)), ok = all.filter(f => f.ok);
+	const all = found.flatMap(d => [...new Set([d.compact, d.balanced, d.fast, ...(d.near || [])])]).filter(f => f && (!one || outlets(f) === 1)), ok = all.filter(f => f.ok);
 	if (!all.length) return { error: (found.find(d => d.error) || {}).error || 'nothing works' };
 	const out = { pure: ok.length > 0, ms: found.reduce((a, d) => a + (d.ms || 0), 0) };
 	for (const k in BEST) out[k] = (ok.length ? ok : all).slice().sort((a, b) => BEST[k](a) - BEST[k](b))[0];
+	out.near = smallestOf(all);
 	return out;
 }
 
@@ -810,13 +936,14 @@ function choose(targets, opts) {
 	const t0 = Date.now(), own = targets.map(t => together([t], { ...opts, ms: ms * 0.4 / targets.length }));
 	const split = {};
 	if (!own.some(o => o.error)) for (const k in BEST) {
-		const packed = pack(own.map(o => o[k]));
-		if (packed) split[k] = { ...check(packed.plan, packed.layout, targets), split: true };
+		const f = beside(own.map(o => o[k]), targets, opts, ms * 0.1);
+		if (f) split[k] = { ...f, split: true };
 	}
 	if (!split.compact) return whole;
-	const all = [...['compact', 'balanced', 'fast'].map(k => whole[k]), ...Object.values(split)].filter(Boolean), ok = all.filter(d => d.ok);
+	const all = [...['compact', 'balanced', 'fast'].map(k => whole[k]), ...(whole.near || []), ...Object.values(split)].filter(Boolean), ok = all.filter(d => d.ok);
 	const out = { pure: ok.length > 0, ms: (whole.ms || 0) + Date.now() - t0 };
 	for (const k in BEST) out[k] = (ok.length ? ok : all).slice().sort((a, b) => BEST[k](a) - BEST[k](b))[0];
+	out.near = smallestOf(all);
 	return out;
 }
 
@@ -861,10 +988,12 @@ function together(targets, opts) {
 	for (const x of smallest) { if (cand.some(c => c.ok) || Date.now() - t0 > budget) break; push(x.plan, slice); }
 	const done = cand.filter(c => c.ok).length ? cand.filter(c => c.ok) : cand;
 	if (!done.length) return { error: 'no layout' };
+	// the smallest ones may still have some slack
+	if (LAYERS) for (const f of done.filter(f => f.ok).sort((a, b) => a.layout.area - b.layout.area).slice(0, 4)) done[done.indexOf(f)] = polish(f, targets, budget * 0.05);
 	const by = f => done.slice().sort((a, b) => f(a) - f(b))[0];
 	return {
 		pure, ms: Date.now() - t0,
-		compact: by(BEST.compact), balanced: by(BEST.balanced), fast: by(BEST.fast),
+		compact: by(BEST.compact), balanced: by(BEST.balanced), fast: by(BEST.fast), near: smallestOf(done),
 	};
 }
 

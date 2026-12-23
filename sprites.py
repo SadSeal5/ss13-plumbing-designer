@@ -4,7 +4,7 @@ import base64, json, os, struct, sys, zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICONS = os.path.join(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', '..'), 'icons', 'obj', 'pipes_n_cables', 'hydrochem')
 WANTED = {
-	'plumbers.dmi': ['synthesizer', 'synthesizer_overlay', 'reaction_chamber', 'pipe_input', 'pipe_output', 'tank', 'pill_press'],
+	'plumbers.dmi': ['synthesizer', 'synthesizer_overlay', 'reaction_chamber', 'pipe_input', 'pipe_output', 'tank', 'pill_press', 'manifold'],
 	'fluid_ducts.dmi': None,
 }
 
@@ -69,7 +69,10 @@ out = {}
 for name, wanted in WANTED.items():
 	columns, rows, states = read_dmi(os.path.join(ICONS, name))
 	for state in wanted or [s for s in states if s.startswith('nduct')]:
-		x, y = states[state] % columns * 128, states[state] // columns * 32
-		out[state] = 'data:image/png;base64,' + base64.b64encode(png([r[x:x + 128] for r in rows[y:y + 32]])).decode()
+		# the manifold is the only one of these machines with a picture for every direction
+		for step, suffix in enumerate(['_s', '_n', '_e', '_w'] if state == 'manifold' else ['']):
+			index = states[state] + step
+			x, y = index % columns * 128, index // columns * 32
+			out[state + suffix] = 'data:image/png;base64,' + base64.b64encode(png([r[x:x + 128] for r in rows[y:y + 32]])).decode()
 json.dump(out, open(os.path.join(HERE, 'sprites.json'), 'w', newline='\n'), indent='\t')
 print(len(out), 'sprites')

@@ -5,7 +5,7 @@ const data = JSON.parse(read('data.json')), recipes = JSON.parse(read('recipes.j
 for (const id in recipes) if (!recipes[id].options.length) delete recipes[id];
 const safe = s => s.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
 const parts = {
-	ENGINE: read('engine.js'), SOLVER: read('solver.js'),
+	ENGINE: read('engine.js'), LAYERS: read('layers.js'), SOLVER: read('solver.js'),
 	DATA: JSON.stringify(data), RECIPES: JSON.stringify(recipes), SPRITES: JSON.stringify(JSON.parse(read('sprites.json'))),
 };
 let page = read('page.html');
