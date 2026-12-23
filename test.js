@@ -2,6 +2,7 @@
  * Designs a factory for every chemical and a pile of combinations, with separate outlets and as one mixture.
  * node test.js [names, comma separated]          separate outlets
  * node test.js single:gate [names, comma separated]   one outlet: gate, tank or press
+ * JOBS=3 limits the number of processes, to run several of these side by side
  */
 const os = require('os'), { fork } = require('child_process');
 const { Solver } = require('./solver.js'), { Engine } = require('./engine.js');
@@ -48,7 +49,7 @@ else {
 	const hard = new Set(['Aranesp', 'Thermic Modulator', 'Maintenance Sludge', 'Maintenance Powder', 'Gravitum', 'Super Duper Lube', 'Plastic Polymers', "Mime's Bane", 'Ghoul Powder', 'Sucrose Agar']);
 	const expected = t => t.every(id => recipes[id].options[0].ok && !hard.has(R[id].name)), total = queue.length, stats = { good: 0, impure: 0, FAIL: 0 };
 	let left = total;
-	for (let i = 0; i < Math.min(total, Math.max(1, os.cpus().length - 3)); i++) {
+	for (let i = 0; i < Math.min(total, +process.env.JOBS || Math.max(1, os.cpus().length - 3)); i++) {
 		const w = fork(__filename), next = () => queue.length ? w.send(queue.shift()) : w.kill();
 		w.on('message', ({ t, single, out }) => {
 			const kind = out.ok && out.order && !out.wrong ? 'good' : !(out.error && out.error.includes('\n')) && !expected(t) ? 'impure' : 'FAIL';

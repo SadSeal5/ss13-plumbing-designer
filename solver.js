@@ -545,13 +545,15 @@ function check(plan, l, targets) {
 	const worst = judgeAll(factory, targets, 260, 120);
 	const early = worst.purity;
 	if (MIX) {
-		const late = judge(factory, targets, 1800, 900, 2, true);
-		worst.ok = worst.ok && late.ok && judge(factory, targets, 3700, 3300).ok && recovers(factory, targets);
+		const late = judge(factory, targets, 1800, 900, 2, true), end = judge(factory, targets, 3700, 3300);
+		// rounding can shift the ratio inside a press bit by bit
+		const exact = end.res.pills.every(pills => pills.filter(p => p.some(([id, v]) => Math.abs(v - MIX.doses[id]) > 0.08)).length <= pills.length * 0.04);
+		worst.ok = worst.ok && late.ok && end.ok && exact && recovers(factory, targets);
 		worst.purity = late.purity; worst.clean = late.clean;
 		for (const id in worst.per) { worst.per[id].purity = late.per[id].purity; worst.per[id].clean = late.per[id].clean; }
 	} else if (worst.ok && !lasts(factory, targets)) worst.ok = false;
 	const matter = l.items.reduce((a, i) => a + COST[i.kind], 0);
-	return { plan, layout: l, factory, mix: MIX, early, ...worst, matter, perTile: worst.rate / l.area };
+	return { plan, layout: l, factory, mix: MIX, sink: SINK, early, ...worst, matter, perTile: worst.rate / l.area };
 }
 
 const BEST = {
@@ -591,8 +593,45 @@ function mixture(targets, doses, sink) {
 	return out;
 }
 
+/*
+ * Every catalyst is one more button for the player. Chambers ask for all catalysts at once and for the rest one after another, so
+ * more catalysts are faster, but often a chamber waits for something else anyway. This swaps the settings of each chamber for the
+ * ones with the fewest catalysts, as long as the factory still works. A saved button may cost `price` of the speed, and `floor` of it has to stay. The machines stay the same.
+ */
+function simplify(f, targets, [price, floor]) {
+	const things = o => [...o.req, ...o.cat].map(x => x[0]).sort().join(), size = o => o.cat.length + (o.warm ? 0.5 : 0);
+	const mix = MIX, sink = SINK;
+	MIX = f.mix; SINK = f.sink;
+	const all = MIX ? Object.keys(MIX.groups) : targets, chambers = f.plan.chambers;
+	const alike = o => c => c.o === o, seen = [...new Set(chambers.map(c => c.o))], swaps = [];
+	for (const o of seen) {
+		const { id, final } = chambers.find(alike(o));
+		if (isMix(id)) continue;
+		const list = options(id, !final).flatMap(x => x.plain ? [x, { ...x, ...x.plain }] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
+		if (list.length) swaps.push({ from: o, to: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate)[0] });
+	}
+	const apply = done => ({ ...f.plan, chambers: chambers.map(c => { const s = done.find(x => x.from === c.o); return s ? { ...c, o: s.to } : c; }) });
+	const full = done => { const x = check(apply(done), f.layout, all); return x.ok && x.rate >= f.rate * floor * 0.98 && x.purity >= Math.min(f.purity, 0.99) - 0.004 && x.clean >= f.clean - 0.003 ? { ...f, ...x } : null; };
+	// the ones that save the most buttons go first
+	const done = [];
+	let now = f.rate, best = null;
+	for (const s of swaps.sort((a, b) => size(b.from) - size(b.to) - size(a.from) + size(a.to))) {
+		const j = judgeAll(readBack(f.layout, apply([...done, s])), all, 260, 120), saved = size(s.from) - size(s.to);
+		if (j.ok && j.clean >= f.clean - 0.003 && j.rate >= Math.max(now * (1 - price * saved), f.rate * floor)) { done.push(s); now = Math.min(now, j.rate); }
+	}
+	while (done.length && !(best = full(done))) done.pop();
+	MIX = mix; SINK = sink;
+	return best || f;
+}
+const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] };
+
 /* returns { compact, balanced, fast }, each a finished and simulated design */
 function design(targets, opts = {}) {
+	const d = draft(targets, opts);
+	if (!d.error) for (const k in TRADE) if (d[k] && d[k].ok) d[k] = simplify(d[k], targets, TRADE[k]);
+	return d;
+}
+function draft(targets, opts) {
 	MIX = null;
 	STRICT = opts.strict !== false;
 	if (opts.single) return collected(targets, opts);

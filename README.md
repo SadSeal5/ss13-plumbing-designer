@@ -44,6 +44,11 @@ acetone. Which one the game starts first depends on the order its lists were bui
 good. So every setting is tested with that order and with the reverse. Pentetic Acid and Purity Tester have no setting that
 passes both, they rely on the order in `order.json`.
 
+A chamber asks for all its catalysts at once and for the other ingredients one after another, and it does not wait for a missing
+catalyst. More catalysts are therefore faster, but every one is another button to press. `optimize.js` looks for the fastest
+setting and also stores the one with the fewest catalysts (`plain`). At the end `solver.js` switches each chamber to that one
+where it costs little or no speed.
+
 ## After changing chemistry or plumbing code
 
 ```
@@ -65,9 +70,9 @@ The finished layouts were also placed on a test server running the real game cod
 
 The synthesizers were switched on in random order over 30 seconds.
 
-- 39 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and every container looked at held exactly the
-  asked mixture. 23 of them contain Hercuri.
-- In the first minutes the purity of a long mixture can be lower (91% was the worst), until the first poor batch is used up.
+- 62 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and the mixtures looked at had exactly the asked
+  ratio. One Aiuri outlet also held 1.4% of its ingredients.
+- In the first minutes the purity of a long mixture can be lower (90% was the worst), until the first poor batch is used up.
 
 ## Known problems
 
