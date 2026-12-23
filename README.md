@@ -7,13 +7,16 @@ Turkish; it follows the browser's language and has a switch.
 Pick the chemicals you want and get a finished plumbing factory: tile layout, duct colours, rotation of every machine,
 reaction chamber settings and build order. It offers three designs: smallest area, most units per tile and highest rate.
 
-Open `plumbing_designer.html` in a browser. It is a single file and works offline.
+**Use it here: https://sadseal5.github.io/ss13-plumbing-designer/**
+
+Or download `plumbing_designer.html` and open it in a browser. It is a single file and works offline.
 
 ## How it works
 
 | File | Job |
 | --- | --- |
 | `extract.py` | Reads reagents, reactions and synthesizer chemicals from the DM code into `data.json` |
+| `order.json` | The order in which the game tries reactions, `GLOB.chemical_reactions_list_reactant_index` written down from a running server |
 | `sprites.py` | Cuts the needed icons out of the game's `.dmi` files into `sprites.json` |
 | `sheet.json` | Buffer ratios for pure chemicals, from Frankie's /TG/ FermiChem Cheat Sheet by Zealous Zeke |
 | `engine.js` | Simulates synthesizers, reaction chambers, ducts, gates and the reactions themselves |
@@ -36,6 +39,11 @@ chamber, which waits until it has the asked amount of each and then hands the ba
 A design only counts as working when the simulated layout delivers at least 98.5% pure product without other chemicals in it,
 for several subsystem timings, over an hour, and when the synthesizers are switched on one after another.
 
+Two reactions can compete for the same chemicals: oil, welding fuel and ethanol make napalm, oil, welding fuel and oxygen make
+acetone. Which one the game starts first depends on the order its lists were built in, and a wrong one can block a chamber for
+good. So every setting is tested with that order and with the reverse. Pentetic Acid and Purity Tester have no setting that
+passes both, they rely on the order in `order.json`.
+
 ## After changing chemistry or plumbing code
 
 ```
@@ -55,14 +63,15 @@ themselves have to be repeated in `engine.js` by hand.
 
 The finished layouts were also placed on a test server running the real game code.
 
-- 20 separate-outlet designs: all worked, purity 99.1% or better. Rates were between 11% below and 75% above the prediction.
-- 26 one-outlet designs (gate, tank and press, 2 to 8 chemicals): 24 gave exactly the asked mixture in every container looked at.
-  The 2 with Hercuri made nothing in the 260 seconds of the test, although the simulation says they should. The page warns about it.
+The synthesizers were switched on in random order over 30 seconds.
+
+- 34 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and every container looked at held exactly the
+  asked mixture. 23 of them contain Hercuri.
+- In the first minutes the purity of a long mixture can be lower (91% was the worst), until the first poor batch is used up.
 
 ## Known problems
 
-- About ten exotic chemicals cannot be made fully pure or can clog. The page shows a warning for them.
-- One of the 144 mixtures in `test.js` still fails: eight chemicals including Fishy Reagent, with a tank.
+- 16 exotic chemicals cannot be made fully pure, and a few others can clog in a whole factory. The page shows a warning for them.
 
 ## Not covered
 

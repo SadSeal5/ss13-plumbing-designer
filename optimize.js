@@ -90,7 +90,18 @@ function score(res) {
 	return s.purity >= 0.99 && s.clean >= 0.99 && !harmful(res) ? s.rate * 60 - bad : -bad;
 }
 
+/* a chamber should work whichever of two competing reactions starts first. Only when nothing good does, the order this game uses has to do */
+let FLIPS;
 function optimize(target) {
+	FLIPS = [false, true];
+	const list = find(target);
+	if (list.some(x => x.ok && x.tight && x.robust)) return list;
+	FLIPS = [false];
+	const beats = x => x.ok && !list.some(y => y.ok && y.tight >= x.tight && y.robust >= x.robust);
+	const more = find(target).filter(beats).map(x => ({ ...x, fixed: true }));
+	return more.length ? [...list.filter(x => x.ok), ...more] : list;
+}
+function find(target) {
 	const r = best[target], out = [];
 	const temps = [...new Set([5, 50, 110, 200, 245, 280, 300, 330, 350, 375, 390, 420, 450, 500, 550, 600, 700, 850, 1000, ...(r.cold ? [15, 22, 36, 43] : []), r.tMin + 4, r.tOpt, Math.round((r.tMin + r.tOpt) / 2), r.tMax - 5])].filter(t => t >= 0 && t <= 1000);
 	// a starving chamber sits at its target temperature, so that may never be one where the reaction goes wrong
@@ -118,7 +129,10 @@ function optimize(target) {
 				let res = Engine.simulate(factory(ch, target, hard), hard ? 75 : 40, hard ? 50 : 20);
 				const early = res.sinks[0];
 				if (!harmful(res) && (early.rate > 0 ? early.purity > 0.9 && early.clean > 0.9 : ch.temp !== 300)) res = Engine.simulate(factory(ch, target, hard), 160, 70);
-				cache.set(key, { s: score(res) - (ch.temp === 300 ? 0 : 1) - ch.cat.length * 0.01 - ch.cat.reduce((a, x) => a + x[1], 0) * 0.01, ch, c, res });
+				let s = score(res);
+				// competing reactions: it has to work whichever of them the game starts first
+				if (s > 0 && FLIPS[1]) { const other = Engine.simulate(factory(ch, target, hard), 160, 70, 2, true); if (score(other) < s) { res = other; s = score(res); } }
+				cache.set(key, { s: s - (ch.temp === 300 ? 0 : 1) - ch.cat.length * 0.01 - ch.cat.reduce((a, x) => a + x[1], 0) * 0.01, ch, c, res });
 			}
 			return cache.get(key);
 		};
@@ -161,30 +175,59 @@ function optimize(target) {
 			if (cur.s <= -999) continue;
 			const good = x => x.sinks[0].purity >= 0.985 && x.sinks[0].clean >= 0.985 && x.sinks[0].rate > 0.05 && !harmful(x);
 			// does it recover when the machines were switched on one after another, or when one ingredient comes much later than the rest?
-			const recovers = ch => [...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => !ch.warm || !ch.warm.includes(id)).every(id => good(Engine.simulate(factory(ch, target, 0, { id }), 260, 180)))
-				&& [3, 11, 17].every(late => good(Engine.simulate(factory(ch, target, late % 3, late), 500, 300)));
+			const recovers = ch => [...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => !ch.warm || !cur.c.buf.some(b => b[0] === id)).every(id => FLIPS.every(flip => good(Engine.simulate(factory(ch, target, 0, { id }), 260, 180, 2, flip))))
+				&& [3, 11, 17].every(late => FLIPS.every(flip => good(Engine.simulate(factory(ch, target, late % 3, late), 500, 300, 2, flip))));
+			// the same with a customer that only takes the product: a leftover nobody asks for then blocks the chamber for good
+			const closed = ch => [...[...new Set([...ch.req, ...ch.cat].map(x => x[0]))].filter(id => !ch.warm || !cur.c.buf.some(b => b[0] === id)).map(id => ({ id })), 3, 7, 11, 17, 26].every(late => FLIPS.every(flip => {
+				const f = factory(ch, target, 0, late);
+				f.sinks[0].only = true;
+				return good(Engine.simulate(f, 400, 260, 2, flip));
+			}));
 			const test = ch => {
 				// the subsystems are not always lined up the same way, so check the winner with other timings too
 				let worst = null;
-				for (const phase of [0, 1, 3, 6]) {
-					const res = Engine.simulate(factory(ch, target), 300, 120, phase);
+				for (const [phase, flip] of [[0, false], [1, true], [3, false], [6, true]]) {
+					const res = Engine.simulate(factory(ch, target), 300, 120, phase, flip && FLIPS[1]);
 					const s = score(res);
 					if (!worst || s < worst.s) worst = { s, res };
 				}
 				// does it ever let anything else out, even when starved? Needed for chambers that feed other chambers
 				let waste = 0;
-				for (const [h, phase] of [[0, 2], [1, 2], [2, 0]]) {
-					const x = Engine.simulate(factory(ch, target, h), 200, 199, phase).sinks[0];
+				for (const [h, phase, flip] of [[0, 2, false], [1, 2, false], [2, 0, false], [0, 2, true], [1, 2, true], [2, 0, true]]) {
+					const x = Engine.simulate(factory(ch, target, h), 200, 199, phase, flip && FLIPS[1]).sinks[0];
 					waste = Math.max(waste, Object.values(x.startJunk).reduce((a, b) => a + b, 0));
 				}
 				const robust = recovers(ch);
-				return { worst, tight: waste < 0.05, robust, ok: good(worst.res) };
+				return { worst, tight: waste < 0.05 && closed(ch), robust, ok: good(worst.res) };
 			};
 			// the warm up by hand is only asked for when it makes a difference
 			const finals = [cur];
 			if (cur.s > 0 && !recovers(cur.ch)) {
 				const other = [...cache.values()].filter(x => x.s > 0 && x.c.seed === seed && x.s < cur.s).sort((a, b) => b.s - a.s).filter((x, i, l) => !i || l[i - 1].s - x.s > 0.5).slice(0, 14).find(x => recovers(x.ch));
 				if (other) finals.push(other);
+			}
+			if (cur.s > 0 && !closed(cur.ch)) {
+				const ideas = [...cache.values()].filter(x => x.s > 0 && x.c.seed === seed && x !== cur).sort((a, b) => b.s - a.s);
+				// one attempt per way of dividing the reagents over catalysts and the rest, faster ones first
+				const kinds = new Map();
+				for (const x of ideas) { const k = x.ch.req.map(e => e[0]).join(); const l = kinds.get(k) || []; if (l.length < 4) kinds.set(k, [...l, x]); }
+				const other = [...kinds.values()].flat().sort((a, b) => b.s - a.s).slice(0, 40).find(x => closed(x.ch) && recovers(x.ch));
+				if (other && !finals.includes(other)) finals.push(other);
+				if (!other) {
+					// hold one ingredient back until all others are in and have the right temperature, like the water of cryostylane
+					let held = null;
+					const seen = new Set();
+					for (const x of [cur, ...ideas].slice(0, 60)) for (const late of ids) for (const more of [1, 2, 3]) {
+						const cat = [...x.ch.cat, ...x.ch.req].filter(e => e[0] !== late).map(([id, v]) => [id, v * more]), last = [...x.ch.cat, ...x.ch.req].find(e => e[0] === late);
+						if (!last || !cat.length || cat.reduce((a, e) => a + e[1], last[1]) > 196 || cat.some(e => e[1] > 100)) continue;
+						const ch = { ...x.ch, req: [], cat: [...cat, last], warm: cat.map(e => e[0]) }, key = JSON.stringify(ch);
+						if (seen.has(key)) continue;
+						seen.add(key);
+						const res = Engine.simulate(factory(ch, target), 240, 140), s = score(res);
+						if (s > 0 && res.sinks[0].purity >= 0.99 && (!held || s > held.s + 1) && closed(ch) && recovers(ch)) held = { ...x, ch, res, s };
+					}
+					if (held) finals.push(held);
+				}
 			}
 			for (cur of finals) {
 			let t = test(cur.ch);

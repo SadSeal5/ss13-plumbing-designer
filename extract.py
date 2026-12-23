@@ -10,6 +10,8 @@ from pathlib import Path
 # the game's folder: first argument, or two folders up when this lives in tools/plumbing_designer
 ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
 OUT = Path(__file__).resolve().parent / "data.json"
+# GLOB.chemical_reactions_list_reactant_index, written down from a running game
+ORDER = Path(__file__).resolve().parent / "order.json"
 
 CONSTANTS = {
     "TRUE": 1, "FALSE": 0, "null": None, "NONE": 0,
@@ -222,7 +224,8 @@ def main():
         print("unknown reagents:", missing)
     keep = used | set(base)
     keep |= {reagents[k]["inv"] for k in keep if k in reagents and reagents[k]["inv"] in reagents}
-    data = {"reagents": {k: v for k, v in reagents.items() if k in keep}, "reactions": reactions, "synth": base}
+    data = {"reagents": {k: v for k, v in reagents.items() if k in keep}, "reactions": reactions, "synth": base,
+            "order": json.loads(ORDER.read_text(encoding="utf-8"))}
     short = lambda s: s.replace("/datum/reagent/", "")
     text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
     OUT.write_text(short(text), encoding="utf-8")

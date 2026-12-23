@@ -12,6 +12,9 @@ const q = v => Math.floor(v / QUANT + 0.5) * QUANT;
 const r2 = v => Math.floor(v / VOL + 0.5) * VOL;
 
 let R, REACTIONS, INDEX;
+// two reactions can want the same ingredients at the same moment, and which one the game starts first depends on the order its
+// reaction lists were built in. FLIP goes through them the other way round, a sound chamber works both ways
+let FLIP = false;
 
 function load(data) {
 	R = data.reagents;
@@ -29,11 +32,14 @@ function load(data) {
 		r.hazardImpure = r.has('overly_impure');
 		r.effect = r.has('on_reaction');
 	}
-	// same distribution of reactions over reactants as build_chemical_reactions_lists()
+	// the order the game really uses, and for reactions it does not list the rule of build_chemical_reactions_lists()
 	const count = {};
 	for (const r of REACTIONS) for (const [k] of r.inL) count[k] = (count[k] || 0) + 1;
 	INDEX = {};
+	const byId = Object.fromEntries(REACTIONS.map(r => [r.id, r])), placed = new Set();
+	for (const k in data.order || {}) for (const id of data.order[k]) if (byId[id]) { (INDEX[k] = INDEX[k] || []).push(byId[id]); placed.add(id); }
 	for (const r of REACTIONS) {
+		if (placed.has(r.id)) continue;
 		let best = null;
 		for (const [k] of r.inL) {
 			if (best === null) { best = k; continue; }
@@ -129,10 +135,11 @@ class Holder {
 		if (!any) { this.reacting = this.eqs.length > 0; return; }
 		const cached = {};
 		for (const x of this.list) cached[x.id] = x.v;
-		for (const id in cached) {
-			const options = INDEX[id];
-			if (!options) continue;
-			next: for (const r of options) {
+		const queue = [];
+		for (const id in cached) if (INDEX[id]) queue.push(...INDEX[id]);
+		if (FLIP) queue.reverse();
+		{
+			next: for (const r of queue) {
 				for (const e of this.eqs) if (e.r === r) continue next;
 				const gran = r.flags & INSTANT ? 1 : QUANT;
 				for (const [k, need] of r.needL) { const have = cached[k]; if (!have || have < need * gran) continue next; }
@@ -314,7 +321,7 @@ class Chamber {
 		this.emptying = false; this.cat = {}; this.ask = [];
 		for (const [id, v] of d.cat || []) { this.cat[id] = v; this.ask.push([id, v, true]); }
 		for (const [id, v] of d.req) this.ask.push([id, v, false]);
-		// warm = the player enters only these first and the rest once the chamber has reached its temperature
+		// warm = the player enters only these first, and the rest once they are all in and the chamber has reached its temperature
 		this.cold = d.warm && d.warm.length ? this.ask.filter(a => d.warm.includes(a[0])) : null;
 		this.batches = 0; this.wait = {};
 		this.changed = () => { if (!this.free()) { this.emptying = false; this.h.noReact = true; this.h.onUpdate = null; } };
@@ -333,7 +340,7 @@ class Chamber {
 	give(to, amount, id) { return transfer(this.h, to, amount, id, this.cat); }
 	demand(net) {
 		if (this.h.full() || this.emptying) return;
-		if (this.cold && this.h.total && Math.abs(this.h.temp - this.temp) < 5) this.cold = null;
+		if (this.cold && Math.abs(this.h.temp - this.temp) < 5 && this.cold.every(([id, want]) => this.h.amount(id) >= want - 0.5)) this.cold = null;
 		for (const [id, want, cat] of this.cold || this.ask) {
 			const diff = Math.min(want - this.h.amount(id), TRANSFER);
 			if (diff >= QUANT) {
@@ -416,7 +423,8 @@ function request(net, holder, amount, id) {
  * factory = { synths: [{id, rate, out, manual}], chambers: [{in, out, req: [[id, volume]], cat: [[id, volume]], temp, target}], sinks: [{in, target}] }
  * in / out are names of duct networks.
  */
-function simulate(factory, seconds = 240, warmup = 80, phase = 2) {
+function simulate(factory, seconds = 240, warmup = 80, phase = 2, flip = false) {
+	FLIP = flip;
 	const nets = {};
 	const net = n => nets[n] = nets[n] || { suppliers: [] };
 	const synths = factory.synths.map(d => new Synth(d));

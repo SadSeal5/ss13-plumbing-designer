@@ -25,7 +25,7 @@ let SINK = 'gate', STRICT = true, CACHE = {};
 /* feed = the chamber supplies other chambers, so it may never let anything else out. strict = buffers of the cheat sheet only */
 function options(id, feed) {
 	if (isMix(id)) return [MIX.groups[id].o];
-	feed = feed || PORT === 'duct';
+	feed = feed || PORT === 'duct' || !!MIX;
 	const key = id + feed + STRICT;
 	if (key in CACHE) return CACHE[key];
 	let list = RECIPES[id] ? RECIPES[id].options : [];
@@ -33,6 +33,9 @@ function options(id, feed) {
 	if (feed) narrow(o => o.tight);
 	narrow(o => o.ok);
 	narrow(o => o.robust);
+	narrow(o => !o.fixed);
+	// holding ingredients back is extra work for the player
+	narrow(o => !o.warm || o.warm.length <= o.buf.length);
 	if (STRICT) narrow(o => o.listed || !o.buf.length);
 	return CACHE[key] = list.length ? list : null;
 }
@@ -96,8 +99,11 @@ function estimate(plan, sinkTiles) {
 
 const outlet = (net, id, kind) => isMix(id) ? { in: net, targets: MIX.groups[id].targets, cap: CAPS[kind], press: kind === 'press' ? MIX.groups[id].press : 0 } : { in: net, target: id, cap: CAPS[kind], only: !!PORT };
 
+// fixed: a chamber in here needs the game's own order of competing reactions, so the reversed one proves nothing
+const fixed = plan => plan.chambers.some(c => c.o.fixed);
 function toFactory(plan) {
 	return {
+		fixed: fixed(plan),
 		synths: plan.synths.map(s => ({ id: s.id, out: s.out, manual: s.manual })),
 		chambers: plan.chambers.map((c, i) => ({ in: c.in, out: c.out || 'out' + i, req: c.o.req, cat: c.o.cat, temp: c.o.temp, warm: c.o.warm, target: c.id })),
 		sinks: plan.chambers.map((c, i) => c.final ? outlet((PORT === 'tank' ? 'end' : 'out') + i, c.id, SINK) : null).filter(Boolean),
@@ -105,8 +111,8 @@ function toFactory(plan) {
 	};
 }
 
-function judge(factory, targets, seconds, warmup, phase) {
-	const res = Engine.simulate(factory, seconds || 240, warmup || 100, phase);
+function judge(factory, targets, seconds, warmup, phase, flip) {
+	const res = Engine.simulate(factory, seconds || 240, warmup || 100, phase, flip && !factory.fixed);
 	const per = {};
 	for (const s of res.sinks) {
 		const p = per[s.target] = per[s.target] || { rate: 0, purity: 1, clean: 1, junk: {}, startJunk: 0 };
@@ -131,8 +137,8 @@ function judge(factory, targets, seconds, warmup, phase) {
 /* subsystems are not lined up the same way every round, so the worst of a few timings counts */
 function judgeAll(factory, targets, seconds, warmup) {
 	let worst = null;
-	for (const phase of [2, 0, 6]) {
-		const j = judge(factory, targets, seconds, warmup, phase);
+	for (const [phase, flip] of [[2, false], [2, true], [0, false], [6, true]]) {
+		const j = judge(factory, targets, seconds, warmup, phase, flip);
 		if (!worst || (worst.ok && !j.ok) || (worst.ok === j.ok && j.rate < worst.rate)) worst = j;
 		if (!j.ok) break;
 	}
@@ -145,7 +151,7 @@ function recovers(factory, targets) {
 	const starts = [3, 7].map(step => i => i * step % 61 + 1);
 	// a block ends up in all kinds of factories: also try every single machine being late, and more orders
 	if (PORT) { for (const step of [11, 17, 26, 43]) starts.push(i => i * step % 61 + 1); for (let late = 0; late < n; late++) starts.push(i => i === late ? 70 : 1); }
-	return starts.every(at => judge({ ...factory, sinks, synths: factory.synths.map((s, i) => ({ ...s, delay: at(i) })) }, targets, PORT ? 400 : 560, PORT ? 220 : 360)[MIX ? 'runs' : 'ok']);
+	return starts.every(at => [false, true].every(flip => judge({ ...factory, sinks, synths: factory.synths.map((s, i) => ({ ...s, delay: at(i) })) }, targets, PORT ? 400 : 560, PORT ? 220 : 360, 2, flip)[MIX ? 'runs' : 'ok']));
 }
 
 /* ---------- layout ---------- */
@@ -412,7 +418,7 @@ function readBack(l, plan) {
 		const pair = want ? [i, o] : [o, i];
 		return 'd' + pair[0].x + ',' + pair[0].y;
 	};
-	const f = { synths: [], chambers: [], sinks: [], tanks: [] };
+	const f = { fixed: fixed(plan), synths: [], chambers: [], sinks: [], tanks: [] };
 	for (const i of l.items) {
 		if (i.kind === 'synth' || i.kind === 'input') f.synths.push({ id: i.id, out: link(i, 1), manual: i.kind === 'input' });
 		if (i.kind === 'chamber') { const o = plan.chambers[i.index].o; f.chambers.push({ in: link(i, 0), out: link(i, 1), req: o.req, cat: o.cat, temp: o.temp, warm: o.warm, target: i.id }); if (PORT === 'duct' && plan.chambers[i.index].final) f.sinks.push({ in: link(i, 1), target: i.id, only: true }); }
@@ -539,7 +545,7 @@ function check(plan, l, targets) {
 	const worst = judgeAll(factory, targets, 260, 120);
 	const early = worst.purity;
 	if (MIX) {
-		const late = judge(factory, targets, 1800, 900);
+		const late = judge(factory, targets, 1800, 900, 2, true);
 		worst.ok = worst.ok && late.ok && judge(factory, targets, 3700, 3300).ok && recovers(factory, targets);
 		worst.purity = late.purity; worst.clean = late.clean;
 		for (const id in worst.per) { worst.per[id].purity = late.per[id].purity; worst.per[id].clean = late.per[id].clean; }
