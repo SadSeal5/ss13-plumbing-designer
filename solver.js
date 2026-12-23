@@ -21,12 +21,15 @@ const isMix = id => MIX !== null && id in MIX.groups;
 const kindsOf = sink => PORT === 'tank' ? ['tank', 'port'] : PORT ? ['port'] : MIX && sink === 'tank' ? ['tank', 'dose', 'gate'] : SINKS[sink];
 
 function load(data, recipes) { Engine.load(data); RECIPES = recipes; CACHE = {}; BLOCKS = {}; SYNTH = new Set(data.synth); }
-let SINK = 'gate', STRICT = true, CACHE = {};
-/* feed = the chamber supplies other chambers, so it may never let anything else out. strict = buffers of the cheat sheet only */
+let SINK = 'gate', STRICT = true, QUICK = false, CACHE = {};
+/* the same setting with the fewest catalysts, see plain() in optimize.js */
+const plain = o => o.plain ? { ...o, ...o.plain, warm: o.plain.warm, plain: undefined } : o;
+const extra = o => o.cat.filter(x => !o.buf.includes(x[0])).length;
+/* feed = the chamber supplies other chambers, so it may never let anything else out. strict = buffers of the cheat sheet only. quick = catalysts just for speed are fine */
 function options(id, feed) {
 	if (isMix(id)) return [MIX.groups[id].o];
 	feed = feed || PORT === 'duct' || !!MIX;
-	const key = id + feed + STRICT;
+	const key = id + feed + STRICT + QUICK;
 	if (key in CACHE) return CACHE[key];
 	let list = RECIPES[id] ? RECIPES[id].options : [];
 	const narrow = f => { const n = list.filter(f); if (n.length) list = n; };
@@ -37,6 +40,7 @@ function options(id, feed) {
 	// holding ingredients back is extra work for the player
 	narrow(o => !o.warm || o.warm.length <= o.buf.length);
 	if (STRICT) narrow(o => o.listed || !o.buf.length);
+	if (!QUICK) { list = list.map(plain); const least = Math.min(...list.map(extra)); list = list.filter(o => extra(o) === least); }
 	return CACHE[key] = list.length ? list : null;
 }
 const optionsOf = key => options(key.slice(2), key[0] === 'I');
@@ -607,28 +611,43 @@ function simplify(f, targets, [price, floor]) {
 	for (const o of seen) {
 		const { id, final } = chambers.find(alike(o));
 		if (isMix(id)) continue;
-		const list = options(id, !final).flatMap(x => x.plain ? [x, { ...x, ...x.plain }] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
-		if (list.length) swaps.push({ from: o, to: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate)[0] });
+		const list = options(id, !final).flatMap(x => x.plain ? [x, plain(x)] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
+		if (list.length) swaps.push({ from: o, list: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate) });
 	}
 	const apply = done => ({ ...f.plan, chambers: chambers.map(c => { const s = done.find(x => x.from === c.o); return s ? { ...c, o: s.to } : c; }) });
 	const full = done => { const x = check(apply(done), f.layout, all); return x.ok && x.rate >= f.rate * floor * 0.98 && x.purity >= Math.min(f.purity, 0.99) - 0.004 && x.clean >= f.clean - 0.003 ? { ...f, ...x } : null; };
 	// the ones that save the most buttons go first
 	const done = [];
 	let now = f.rate, best = null;
-	for (const s of swaps.sort((a, b) => size(b.from) - size(b.to) - size(a.from) + size(a.to))) {
-		const j = judgeAll(readBack(f.layout, apply([...done, s])), all, 260, 120), saved = size(s.from) - size(s.to);
-		if (j.ok && j.clean >= f.clean - 0.003 && j.rate >= Math.max(now * (1 - price * saved), f.rate * floor)) { done.push(s); now = Math.min(now, j.rate); }
+	for (const { from, list } of swaps.sort((a, b) => size(b.from) - size(b.list[0]) - size(a.from) + size(a.list[0]))) for (const to of list.slice(0, 4)) {
+		const s = { from, to }, j = judgeAll(readBack(f.layout, apply([...done, s])), all, 260, 120);
+		if (j.ok && j.clean >= f.clean - 0.003 && j.rate >= Math.max(now * (1 - price * (size(from) - size(to))), f.rate * floor)) { done.push(s); now = Math.min(now, j.rate); break; }
 	}
 	while (done.length && !(best = full(done))) done.pop();
 	MIX = mix; SINK = sink;
 	return best || f;
 }
-const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] };
+// with catalysts for speed: the fast design keeps every one that helps, the others only those that are worth the click
+const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] }, LEAST = [1, 0];
 
-/* returns { compact, balanced, fast }, each a finished and simulated design */
+/* returns { compact, balanced, fast }, each a finished and simulated design. opts.quick = use catalysts to make chambers faster */
 function design(targets, opts = {}) {
-	const d = draft(targets, opts);
-	if (!d.error) for (const k in TRADE) if (d[k] && d[k].ok) d[k] = simplify(d[k], targets, TRADE[k]);
+	QUICK = !!opts.quick;
+	let d = draft(targets, opts);
+	if (!QUICK && (d.error || !d.compact.ok)) {
+		// it does not work with the simplest settings, so take the usual ones and remove what can go
+		QUICK = true;
+		const other = draft(targets, opts);
+		if (!other.error && (d.error || other.compact.ok)) d = other;
+	}
+	if (d.error) return d;
+	QUICK = true;
+	for (const k in TRADE) if (d[k].ok) d[k] = simplify(d[k], targets, opts.quick ? TRADE[k] : LEAST);
+	// other settings can turn the order around
+	if (d.compact.ok) {
+		if (d.compact.perTile >= d.balanced.perTile) d.balanced = d.compact;
+		for (const f of [d.compact, d.balanced]) if (f.rate > d.fast.rate) d.fast = f;
+	}
 	return d;
 }
 function draft(targets, opts) {
@@ -646,7 +665,7 @@ function draft(targets, opts) {
 
 /* the best small factories for one chemical, with an open end */
 function blocks(id, ms) {
-	const key = id + STRICT;
+	const key = id + STRICT + QUICK;
 	if (BLOCKS[key]) return BLOCKS[key];
 	const mix = MIX;
 	let found = [];

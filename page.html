@@ -97,6 +97,7 @@ td b{font-weight:600}
 		<div class="seg" id="single" role="group" aria-label="Where the chemicals come out" data-tr-label="İlaçlar nereden çıksın"><span data-tr="İlaçlar">Chemicals</span><button data-v="1" data-tr="Tek yerden, karışık">One outlet, mixed</button><button data-v="0" data-tr="Ayrı ayrı">Separate</button></div>
 		<div class="seg" id="sink" role="group" aria-label="Outlet" data-tr-label="Çıkış"><span data-tr="Çıkış">Outlet</span><button data-v="gate">Output gate</button><button data-v="tank">Tank + output gate</button><button data-v="press" data-tr="Chemical press (hap/yama)">Chemical press (pills/patches)</button></div>
 		<label for="strict"><input id="strict" type="checkbox" checked> <span data-tr="Buffer olarak listedekileri kullan">Only use buffers from the cheat sheet</span></label>
+		<label for="quick"><input id="quick" type="checkbox"> <span data-tr="Hız için catalyst (C) kullan">Use catalysts (C) for speed</span></label>
 	</div>
 </header>
 <main>
@@ -114,7 +115,7 @@ td b{font-weight:600}
 		</div>
 	</section>
 	<div id="rest" hidden>
-		<section class="band"><h2 data-tr="Reaction chamber ayarları">Reaction chamber settings</h2><p class="hint" data-tr="<span class=&quot;c&quot; style=&quot;margin-left:0&quot;>C</span> yazan maddede chamber'daki catalyst düğmesini aç. O madde içeride kalır: chamber onu dışarı vermez, ürün çıkınca da boş sayılıp yeni partiyi alır. C yazmayanlarda düğmeye dokunma. Buffer olmayan bir maddede C varsa chamber'ı hızlandırdığı ya da tıkanmasını önlediği içindir.">Turn on the catalyst button in the chamber for everything marked <span class="c" style="margin-left:0">C</span>. It stays inside: the chamber never hands it out, counts as empty once the product has left, and takes the next batch. Leave the button alone for the others. Where something other than a buffer has a C, it makes the chamber faster or keeps it from clogging.</p><div id="cards"></div></section>
+		<section class="band"><h2 data-tr="Reaction chamber ayarları">Reaction chamber settings</h2><p class="hint" data-tr="<span class=&quot;c&quot; style=&quot;margin-left:0&quot;>C</span> yazan maddede chamber'daki catalyst düğmesini aç. O madde içeride kalır: chamber onu dışarı vermez, ürün çıkınca da boş sayılıp yeni partiyi alır. C yazmayanlarda düğmeye dokunma. Buffer olmayan bir maddede C varsa tıkanmayı önlediği içindir; yukarıdaki &quot;Hız için catalyst&quot; açıksa hızlandırmak için de olabilir.">Turn on the catalyst button in the chamber for everything marked <span class="c" style="margin-left:0">C</span>. It stays inside: the chamber never hands it out, counts as empty once the product has left, and takes the next batch. Leave the button alone for the others. A C on anything but a buffer keeps the chamber from clogging, or makes it faster if &quot;Use catalysts for speed&quot; is on.</p><div id="cards"></div></section>
 		<section class="band alt"><h2 data-tr="Kurulum sırası">Build order</h2><ol id="steps"></ol></section>
 	</div>
 	<footer class="band foot">
@@ -160,7 +161,7 @@ const twice = new Set(known.map(id => R[id].name).filter((n, i, l) => l.indexOf(
 
 let targets = store.get('targets', SETS[0][1]).filter(id => known.includes(id)), mode = store.get('mode', 'compact'), plans = null, view = null, picked = null, job = 0, turns = 0, mirrored = false;
 let sink = store.get('sink', 'gate'), single = store.get('single', 1), doses = store.get('doses', {});
-const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('strict').checked = store.get('strict', true);
+const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('strict').checked = store.get('strict', true); $('quick').checked = store.get('quick', false);
 
 const source = $('engine').textContent + '\n' + $('solver').textContent + `
 self.onmessage = e => { const m = e.data; if (m.data) { Solver.load(m.data, m.recipes); return; } let r; try { r = Solver.design(m.targets, m.opts); } catch (x) { r = { error: String(x) }; } self.postMessage({ job: m.job, r }); };`;
@@ -178,7 +179,7 @@ function waiting() {
 }
 $('lang').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== lang) { speak(b.dataset.v); store.set('lang', lang); drawChips(); if (plans) render(); else waiting(); } };
 function solve() {
-	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('strict', $('strict').checked);
+	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('strict', $('strict').checked); store.set('quick', $('quick').checked);
 	job++; plans = null; picked = null;
 	if (busy || !worker) hire();
 	drawChips();
@@ -188,7 +189,7 @@ function solve() {
 	waiting();
 	if (!targets.length) { busy = false; return; }
 	busy = true;
-	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), strict: $('strict').checked, ms: 5000 } });
+	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), strict: $('strict').checked, quick: $('quick').checked, ms: 5000 } });
 }
 
 /* ---------- picker ---------- */
@@ -222,7 +223,7 @@ $('list').onmousedown = e => { e.preventDefault(); const li = e.target.closest('
 $('chips').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { targets = targets.filter(t => t !== b.dataset.id); solve(); } };
 $('sets').onclick = e => { const b = e.target.closest('[data-i]'); if (b) { targets = SETS[b.dataset.i][1].slice(); solve(); } };
 $('chips').onchange = e => { const id = e.target.dataset.dose; if (id) { doses[id] = Math.min(50, Math.max(1, Math.round(+e.target.value) || 10)); solve(); } };
-$('strict').onchange = solve;
+$('strict').onchange = $('quick').onchange = solve;
 $('single').onclick = e => { const b = e.target.closest('[data-v]'); if (b && +b.dataset.v !== single) { single = +b.dataset.v; solve(); } };
 $('sink').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== sink) { sink = b.dataset.v; solve(); } };
 
@@ -346,7 +347,7 @@ function stepList(f) {
 	return out;
 }
 function steps(f) {
-	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('strict').checked, done = store.get('done', {});
+	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('strict').checked + $('quick').checked, done = store.get('done', {});
 	const on = done.key === key ? done.on : [];
 	$('steps').innerHTML = stepList(f).map((t, i) => `<li><label for="s${i}"><input type="checkbox" id="s${i}" ${on.includes(i) ? 'checked' : ''}><span>${t}</span></label></li>`).join('');
 	$('steps').onchange = () => store.set('done', { key, on: [...$('steps').querySelectorAll('input')].flatMap((b, i) => b.checked ? [i] : []) });

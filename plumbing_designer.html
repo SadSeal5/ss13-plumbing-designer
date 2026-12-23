@@ -97,6 +97,7 @@ td b{font-weight:600}
 		<div class="seg" id="single" role="group" aria-label="Where the chemicals come out" data-tr-label="İlaçlar nereden çıksın"><span data-tr="İlaçlar">Chemicals</span><button data-v="1" data-tr="Tek yerden, karışık">One outlet, mixed</button><button data-v="0" data-tr="Ayrı ayrı">Separate</button></div>
 		<div class="seg" id="sink" role="group" aria-label="Outlet" data-tr-label="Çıkış"><span data-tr="Çıkış">Outlet</span><button data-v="gate">Output gate</button><button data-v="tank">Tank + output gate</button><button data-v="press" data-tr="Chemical press (hap/yama)">Chemical press (pills/patches)</button></div>
 		<label for="strict"><input id="strict" type="checkbox" checked> <span data-tr="Buffer olarak listedekileri kullan">Only use buffers from the cheat sheet</span></label>
+		<label for="quick"><input id="quick" type="checkbox"> <span data-tr="Hız için catalyst (C) kullan">Use catalysts (C) for speed</span></label>
 	</div>
 </header>
 <main>
@@ -114,7 +115,7 @@ td b{font-weight:600}
 		</div>
 	</section>
 	<div id="rest" hidden>
-		<section class="band"><h2 data-tr="Reaction chamber ayarları">Reaction chamber settings</h2><p class="hint" data-tr="<span class=&quot;c&quot; style=&quot;margin-left:0&quot;>C</span> yazan maddede chamber'daki catalyst düğmesini aç. O madde içeride kalır: chamber onu dışarı vermez, ürün çıkınca da boş sayılıp yeni partiyi alır. C yazmayanlarda düğmeye dokunma. Buffer olmayan bir maddede C varsa chamber'ı hızlandırdığı ya da tıkanmasını önlediği içindir.">Turn on the catalyst button in the chamber for everything marked <span class="c" style="margin-left:0">C</span>. It stays inside: the chamber never hands it out, counts as empty once the product has left, and takes the next batch. Leave the button alone for the others. Where something other than a buffer has a C, it makes the chamber faster or keeps it from clogging.</p><div id="cards"></div></section>
+		<section class="band"><h2 data-tr="Reaction chamber ayarları">Reaction chamber settings</h2><p class="hint" data-tr="<span class=&quot;c&quot; style=&quot;margin-left:0&quot;>C</span> yazan maddede chamber'daki catalyst düğmesini aç. O madde içeride kalır: chamber onu dışarı vermez, ürün çıkınca da boş sayılıp yeni partiyi alır. C yazmayanlarda düğmeye dokunma. Buffer olmayan bir maddede C varsa tıkanmayı önlediği içindir; yukarıdaki &quot;Hız için catalyst&quot; açıksa hızlandırmak için de olabilir.">Turn on the catalyst button in the chamber for everything marked <span class="c" style="margin-left:0">C</span>. It stays inside: the chamber never hands it out, counts as empty once the product has left, and takes the next batch. Leave the button alone for the others. A C on anything but a buffer keeps the chamber from clogging, or makes it faster if &quot;Use catalysts for speed&quot; is on.</p><div id="cards"></div></section>
 		<section class="band alt"><h2 data-tr="Kurulum sırası">Build order</h2><ol id="steps"></ol></section>
 	</div>
 	<footer class="band foot">
@@ -615,12 +616,15 @@ const isMix = id => MIX !== null && id in MIX.groups;
 const kindsOf = sink => PORT === 'tank' ? ['tank', 'port'] : PORT ? ['port'] : MIX && sink === 'tank' ? ['tank', 'dose', 'gate'] : SINKS[sink];
 
 function load(data, recipes) { Engine.load(data); RECIPES = recipes; CACHE = {}; BLOCKS = {}; SYNTH = new Set(data.synth); }
-let SINK = 'gate', STRICT = true, CACHE = {};
-/* feed = the chamber supplies other chambers, so it may never let anything else out. strict = buffers of the cheat sheet only */
+let SINK = 'gate', STRICT = true, QUICK = false, CACHE = {};
+/* the same setting with the fewest catalysts, see plain() in optimize.js */
+const plain = o => o.plain ? { ...o, ...o.plain, warm: o.plain.warm, plain: undefined } : o;
+const extra = o => o.cat.filter(x => !o.buf.includes(x[0])).length;
+/* feed = the chamber supplies other chambers, so it may never let anything else out. strict = buffers of the cheat sheet only. quick = catalysts just for speed are fine */
 function options(id, feed) {
 	if (isMix(id)) return [MIX.groups[id].o];
 	feed = feed || PORT === 'duct' || !!MIX;
-	const key = id + feed + STRICT;
+	const key = id + feed + STRICT + QUICK;
 	if (key in CACHE) return CACHE[key];
 	let list = RECIPES[id] ? RECIPES[id].options : [];
 	const narrow = f => { const n = list.filter(f); if (n.length) list = n; };
@@ -631,6 +635,7 @@ function options(id, feed) {
 	// holding ingredients back is extra work for the player
 	narrow(o => !o.warm || o.warm.length <= o.buf.length);
 	if (STRICT) narrow(o => o.listed || !o.buf.length);
+	if (!QUICK) { list = list.map(plain); const least = Math.min(...list.map(extra)); list = list.filter(o => extra(o) === least); }
 	return CACHE[key] = list.length ? list : null;
 }
 const optionsOf = key => options(key.slice(2), key[0] === 'I');
@@ -1201,28 +1206,43 @@ function simplify(f, targets, [price, floor]) {
 	for (const o of seen) {
 		const { id, final } = chambers.find(alike(o));
 		if (isMix(id)) continue;
-		const list = options(id, !final).flatMap(x => x.plain ? [x, { ...x, ...x.plain }] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
-		if (list.length) swaps.push({ from: o, to: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate)[0] });
+		const list = options(id, !final).flatMap(x => x.plain ? [x, plain(x)] : [x]).filter(x => things(x) === things(o) && size(x) < size(o));
+		if (list.length) swaps.push({ from: o, list: list.sort((a, b) => size(a) - size(b) || b.rate - a.rate) });
 	}
 	const apply = done => ({ ...f.plan, chambers: chambers.map(c => { const s = done.find(x => x.from === c.o); return s ? { ...c, o: s.to } : c; }) });
 	const full = done => { const x = check(apply(done), f.layout, all); return x.ok && x.rate >= f.rate * floor * 0.98 && x.purity >= Math.min(f.purity, 0.99) - 0.004 && x.clean >= f.clean - 0.003 ? { ...f, ...x } : null; };
 	// the ones that save the most buttons go first
 	const done = [];
 	let now = f.rate, best = null;
-	for (const s of swaps.sort((a, b) => size(b.from) - size(b.to) - size(a.from) + size(a.to))) {
-		const j = judgeAll(readBack(f.layout, apply([...done, s])), all, 260, 120), saved = size(s.from) - size(s.to);
-		if (j.ok && j.clean >= f.clean - 0.003 && j.rate >= Math.max(now * (1 - price * saved), f.rate * floor)) { done.push(s); now = Math.min(now, j.rate); }
+	for (const { from, list } of swaps.sort((a, b) => size(b.from) - size(b.list[0]) - size(a.from) + size(a.list[0]))) for (const to of list.slice(0, 4)) {
+		const s = { from, to }, j = judgeAll(readBack(f.layout, apply([...done, s])), all, 260, 120);
+		if (j.ok && j.clean >= f.clean - 0.003 && j.rate >= Math.max(now * (1 - price * (size(from) - size(to))), f.rate * floor)) { done.push(s); now = Math.min(now, j.rate); break; }
 	}
 	while (done.length && !(best = full(done))) done.pop();
 	MIX = mix; SINK = sink;
 	return best || f;
 }
-const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] };
+// with catalysts for speed: the fast design keeps every one that helps, the others only those that are worth the click
+const TRADE = { compact: [0.03, 0.7], balanced: [0.03, 0.7], fast: [0.005, 0.95] }, LEAST = [1, 0];
 
-/* returns { compact, balanced, fast }, each a finished and simulated design */
+/* returns { compact, balanced, fast }, each a finished and simulated design. opts.quick = use catalysts to make chambers faster */
 function design(targets, opts = {}) {
-	const d = draft(targets, opts);
-	if (!d.error) for (const k in TRADE) if (d[k] && d[k].ok) d[k] = simplify(d[k], targets, TRADE[k]);
+	QUICK = !!opts.quick;
+	let d = draft(targets, opts);
+	if (!QUICK && (d.error || !d.compact.ok)) {
+		// it does not work with the simplest settings, so take the usual ones and remove what can go
+		QUICK = true;
+		const other = draft(targets, opts);
+		if (!other.error && (d.error || other.compact.ok)) d = other;
+	}
+	if (d.error) return d;
+	QUICK = true;
+	for (const k in TRADE) if (d[k].ok) d[k] = simplify(d[k], targets, opts.quick ? TRADE[k] : LEAST);
+	// other settings can turn the order around
+	if (d.compact.ok) {
+		if (d.compact.perTile >= d.balanced.perTile) d.balanced = d.compact;
+		for (const f of [d.compact, d.balanced]) if (f.rate > d.fast.rate) d.fast = f;
+	}
 	return d;
 }
 function draft(targets, opts) {
@@ -1240,7 +1260,7 @@ function draft(targets, opts) {
 
 /* the best small factories for one chemical, with an open end */
 function blocks(id, ms) {
-	const key = id + STRICT;
+	const key = id + STRICT + QUICK;
 	if (BLOCKS[key]) return BLOCKS[key];
 	const mix = MIX;
 	let found = [];
@@ -1482,7 +1502,7 @@ const twice = new Set(known.map(id => R[id].name).filter((n, i, l) => l.indexOf(
 
 let targets = store.get('targets', SETS[0][1]).filter(id => known.includes(id)), mode = store.get('mode', 'compact'), plans = null, view = null, picked = null, job = 0, turns = 0, mirrored = false;
 let sink = store.get('sink', 'gate'), single = store.get('single', 1), doses = store.get('doses', {});
-const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('strict').checked = store.get('strict', true);
+const mixed = () => single && targets.length > 1, doseOf = id => doses[id] || 10; $('strict').checked = store.get('strict', true); $('quick').checked = store.get('quick', false);
 
 const source = $('engine').textContent + '\n' + $('solver').textContent + `
 self.onmessage = e => { const m = e.data; if (m.data) { Solver.load(m.data, m.recipes); return; } let r; try { r = Solver.design(m.targets, m.opts); } catch (x) { r = { error: String(x) }; } self.postMessage({ job: m.job, r }); };`;
@@ -1500,7 +1520,7 @@ function waiting() {
 }
 $('lang').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== lang) { speak(b.dataset.v); store.set('lang', lang); drawChips(); if (plans) render(); else waiting(); } };
 function solve() {
-	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('strict', $('strict').checked);
+	store.set('targets', targets); store.set('sink', sink); store.set('single', single); store.set('doses', doses); store.set('strict', $('strict').checked); store.set('quick', $('quick').checked);
 	job++; plans = null; picked = null;
 	if (busy || !worker) hire();
 	drawChips();
@@ -1510,7 +1530,7 @@ function solve() {
 	waiting();
 	if (!targets.length) { busy = false; return; }
 	busy = true;
-	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), strict: $('strict').checked, ms: 5000 } });
+	worker.postMessage({ job, targets, opts: { sink, single: !!single, doses: Object.fromEntries(targets.map(id => [id, doseOf(id)])), strict: $('strict').checked, quick: $('quick').checked, ms: 5000 } });
 }
 
 /* ---------- picker ---------- */
@@ -1544,7 +1564,7 @@ $('list').onmousedown = e => { e.preventDefault(); const li = e.target.closest('
 $('chips').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { targets = targets.filter(t => t !== b.dataset.id); solve(); } };
 $('sets').onclick = e => { const b = e.target.closest('[data-i]'); if (b) { targets = SETS[b.dataset.i][1].slice(); solve(); } };
 $('chips').onchange = e => { const id = e.target.dataset.dose; if (id) { doses[id] = Math.min(50, Math.max(1, Math.round(+e.target.value) || 10)); solve(); } };
-$('strict').onchange = solve;
+$('strict').onchange = $('quick').onchange = solve;
 $('single').onclick = e => { const b = e.target.closest('[data-v]'); if (b && +b.dataset.v !== single) { single = +b.dataset.v; solve(); } };
 $('sink').onclick = e => { const b = e.target.closest('[data-v]'); if (b && b.dataset.v !== sink) { sink = b.dataset.v; solve(); } };
 
@@ -1668,7 +1688,7 @@ function stepList(f) {
 	return out;
 }
 function steps(f) {
-	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('strict').checked, done = store.get('done', {});
+	const key = targets.join() + mode + sink + (mixed() ? targets.map(doseOf).join() : single) + $('strict').checked + $('quick').checked, done = store.get('done', {});
 	const on = done.key === key ? done.on : [];
 	$('steps').innerHTML = stepList(f).map((t, i) => `<li><label for="s${i}"><input type="checkbox" id="s${i}" ${on.includes(i) ? 'checked' : ''}><span>${t}</span></label></li>`).join('');
 	$('steps').onchange = () => store.set('done', { key, on: [...$('steps').querySelectorAll('input')].flatMap((b, i) => b.checked ? [i] : []) });

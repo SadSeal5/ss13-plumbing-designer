@@ -46,8 +46,8 @@ passes both, they rely on the order in `order.json`.
 
 A chamber asks for all its catalysts at once and for the other ingredients one after another, and it does not wait for a missing
 catalyst. More catalysts are therefore faster, but every one is another button to press. `optimize.js` looks for the fastest
-setting and also stores the one with the fewest catalysts (`plain`). At the end `solver.js` switches each chamber to that one
-where it costs little or no speed.
+setting and also stores the one with the fewest catalysts (`plain`). Designs use that one, unless
+"Use catalysts for speed" is turned on.
 
 ## After changing chemistry or plumbing code
 
@@ -70,7 +70,7 @@ The finished layouts were also placed on a test server running the real game cod
 
 The synthesizers were switched on in random order over 30 seconds.
 
-- 62 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and the mixtures looked at had exactly the asked
+- 51 designs with 1 to 8 chemicals, with gate, tank and press (and 62 with catalysts for speed): all delivered, and the mixtures looked at had exactly the asked
   ratio. One Aiuri outlet also held 1.4% of its ingredients.
 - In the first minutes the purity of a long mixture can be lower (90% was the worst), until the first poor batch is used up.
 

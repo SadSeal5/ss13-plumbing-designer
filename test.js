@@ -2,6 +2,7 @@
  * Designs a factory for every chemical and a pile of combinations, with separate outlets and as one mixture.
  * node test.js [names, comma separated]          separate outlets
  * node test.js single:gate [names, comma separated]   one outlet: gate, tank or press
+ * QUICK=1 tests with catalysts for speed, like the checkbox on the page
  * JOBS=3 limits the number of processes, to run several of these side by side
  */
 const os = require('os'), { fork } = require('child_process');
@@ -30,7 +31,7 @@ function mixtureOk(f, t, sink) {
 if (process.send) process.on('message', ({ t, single }) => {
 	let out;
 	try {
-		const d = Solver.design(t, single ? { ms: 2500, single: true, sink: single } : { ms: 2500 });
+		const d = Solver.design(t, { ms: 2500, quick: !!process.env.QUICK, ...(single ? { single: true, sink: single } : {}) });
 		out = d.error ? { error: d.error } : { ok: d.compact.ok, ms: d.ms, bad: [d.compact, d.balanced, d.fast].map(f => `${f.layout.w}x${f.layout.h} ${f.rate.toFixed(0)}/m`), wrong: [...new Set([d.compact, d.balanced, d.fast])].map(f => single ? mixtureOk(f, t, single) : Engine.simulate(f.factory, 3600, 3300).sinks.some(s => !(s.rate > 0)) ? 'stops within an hour' : '').find(Boolean) || '', purity: d.compact.purity, clean: d.compact.clean, haz: d.compact.hazards, order: d.compact.layout.area <= d.fast.layout.area && d.fast.rate >= d.compact.rate - 0.01 };
 	} catch (e) { out = { error: e.stack }; }
 	process.send({ t, single, out });
