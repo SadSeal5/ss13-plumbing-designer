@@ -1,7 +1,8 @@
 # SS13 plumbing designer
 
 For chemistry plumbing in [/tg/station](https://github.com/tgstation/tgstation) based Space Station 13 servers. The numbers come from the code of
-[PsychonautStation](https://github.com/psychonaut-station/PsychonautStation), other forks may differ. The page is in Turkish.
+[PsychonautStation](https://github.com/psychonaut-station/PsychonautStation), other forks may differ. The page is in English and
+Turkish; it follows the browser's language and has a switch.
 
 Pick the chemicals you want and get a finished plumbing factory: tile layout, duct colours, rotation of every machine,
 reaction chamber settings and build order. It offers three designs: smallest area, most units per tile and highest rate.
@@ -23,7 +24,7 @@ Open `plumbing_designer.html` in a browser. It is a single file and works offlin
 
 ## One outlet for everything
 
-With "Tek yerden, karışık" all chosen chemicals leave the factory as one mixture. Every finished chemical is piped to a mixing
+With "One outlet, mixed" all chosen chemicals leave the factory as one mixture. Every finished chemical is piped to a mixing
 chamber, which waits until it has the asked amount of each and then hands the batch on, so the ratio is exact.
 
 - An output gate holds 5 kinds and a press 3, counting what is already inside (`distinct_reagent_cap`). A mixing chamber in front
