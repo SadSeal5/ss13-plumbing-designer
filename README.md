@@ -65,7 +65,7 @@ The finished layouts were also placed on a test server running the real game cod
 
 The synthesizers were switched on in random order over 30 seconds.
 
-- 34 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and every container looked at held exactly the
+- 39 designs with 1 to 8 chemicals, with gate, tank and press: all delivered, and every container looked at held exactly the
   asked mixture. 23 of them contain Hercuri.
 - In the first minutes the purity of a long mixture can be lower (91% was the worst), until the first poor batch is used up.
 
